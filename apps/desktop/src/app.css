@@ -22,9 +22,9 @@
   --card: hsl(240 8% 7.5%);
   --card-foreground: hsl(0 0% 96%);
   --popover: hsl(240 8% 8.5%);
-  --primary: hsl(24 92% 58%);
-  --primary-deep: hsl(24 88% 45%);
-  --primary-foreground: hsl(24 45% 8%);
+  --primary: hsl(217 91% 58%);
+  --primary-deep: hsl(217 91% 46%);
+  --primary-foreground: hsl(0 0% 100%);
   --secondary: hsl(240 5% 13%);
   --secondary-foreground: hsl(0 0% 96%);
   --muted: hsl(240 5% 13%);
@@ -34,7 +34,7 @@
   --destructive: hsl(0 72% 56%);
   --border: hsl(240 5% 18%);
   --input: hsl(240 5% 22%);
-  --ring: hsl(24 92% 58%);
+  --ring: hsl(217 91% 58%);
   --radius: 0.5rem;
 }
 
@@ -44,9 +44,9 @@
   --card: hsl(0 0% 100%);
   --card-foreground: hsl(240 10% 6%);
   --popover: hsl(0 0% 100%);
-  --primary: hsl(24 88% 50%);
-  --primary-deep: hsl(24 90% 38%);
-  --primary-foreground: hsl(24 20% 98%);
+  --primary: hsl(217 91% 50%);
+  --primary-deep: hsl(217 91% 40%);
+  --primary-foreground: hsl(0 0% 100%);
   --secondary: hsl(240 5% 93%);
   --secondary-foreground: hsl(240 10% 10%);
   --muted: hsl(240 5% 93%);
@@ -56,7 +56,7 @@
   --destructive: hsl(0 72% 48%);
   --border: hsl(240 6% 86%);
   --input: hsl(240 6% 82%);
-  --ring: hsl(24 88% 50%);
+  --ring: hsl(217 91% 50%);
 }
 
 @theme inline {
