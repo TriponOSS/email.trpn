@@ -15,6 +15,7 @@ serde = { workspace = true }
 tauri = { workspace = true }
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
+notify-rust = "4"
 keyring = { version = "3", default-features = false, features = [
     "linux-native",
     "apple-native",

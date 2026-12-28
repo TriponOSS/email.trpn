@@ -29,6 +29,10 @@ fn oauth_client_setting(provider: &str) -> String {
 
 /// Setting that turns IDLE push off when set to `0`.
 const SETTING_IDLE_PUSH: &str = "sync.idlePush";
+/// Setting that turns desktop notifications off when set to `0`.
+const SETTING_NOTIFICATIONS: &str = "ui.notifications";
+/// How often due event reminders are checked.
+const REMINDER_TICK_SECONDS: u64 = 60;
 /// How often the background worker looks for queued mail and due sync passes.
 const WORKER_TICK_SECONDS: u64 = 45;
 /// Longest a single IDLE wait holds a connection before re-issuing it (RFC 2177 asks for under
@@ -857,15 +861,12 @@ fn start_sync_for(
         let store = Arc::clone(&state.store);
         let app = app.clone();
         std::thread::spawn(move || {
-            let outcome = (|| -> Result<trpn_transport::SyncReport, String> {
-                let state = AppState {
+            let outcome = sync_now(
+                &AppState {
                     store: Arc::clone(&store),
-                };
-                let secret = account_secret(&state, &account)?
-                    .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
-                let store = store.lock().map_err(err)?;
-                trpn_transport::sync_account(&store, &account, secret.credential()).map_err(err)
-            })();
+                },
+                &account,
+            );
             let payload = match outcome {
                 Ok(report) => SyncEvent {
                     account_id: account.id,
@@ -1601,6 +1602,100 @@ fn attachment_path(
     Ok(directory.join(leaf))
 }
 
+/// Show one desktop notification, ignoring a desktop that has none.
+fn notify(summary: &str, body: &str) {
+    let _ = notify_rust::Notification::new()
+        .summary(summary)
+        .body(body)
+        .appname("trpn.mail")
+        .show();
+}
+
+fn notifications_enabled(state: &AppState) -> bool {
+    read_setting(state, SETTING_NOTIFICATIONS)
+        .map(|value| value != "0")
+        .unwrap_or(true)
+}
+
+/// System tray: show the window, sync, or quit.
+fn build_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::TrayIconBuilder;
+
+    let show = MenuItem::with_id(app, "show", "Show trpn.mail", true, None::<&str>)?;
+    let sync = MenuItem::with_id(app, "sync", "Sync now", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &sync, &quit])?;
+
+    let mut tray = TrayIconBuilder::with_id("main")
+        .menu(&menu)
+        .tooltip("trpn.mail")
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            "sync" => {
+                let state = app.state::<AppState>();
+                let _ = start_sync_for(state.inner(), app, None);
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        });
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray = tray.icon(icon);
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+/// Fetch one account into the store with its stored credential.
+fn sync_now(state: &AppState, account: &Account) -> Result<trpn_transport::SyncReport, String> {
+    let secret = account_secret(state, account)?
+        .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
+    let store = state.store.lock().map_err(err)?;
+    trpn_transport::sync_account(&store, account, secret.credential()).map_err(err)
+}
+
+/// Announce events whose reminder is due, once each.
+fn spawn_reminder_worker(store: Arc<Mutex<Store>>) {
+    std::thread::spawn(move || {
+        let mut announced: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(REMINDER_TICK_SECONDS));
+            let now = now_ts();
+            let state = AppState {
+                store: Arc::clone(&store),
+            };
+            let events = match state.store.lock() {
+                Ok(store) => store.events_between(now, now + 3_600).unwrap_or_default(),
+                Err(_) => continue,
+            };
+            if !notifications_enabled(&state) {
+                continue;
+            }
+            for event in events.iter() {
+                let Some(minutes) = event.reminder_minutes.filter(|minutes| *minutes > 0) else {
+                    continue;
+                };
+                if event.starts_at - minutes * 60 > now || announced.contains(&event.id) {
+                    continue;
+                }
+                announced.insert(event.id);
+                let body = match event.location.as_deref() {
+                    Some(location) if !location.is_empty() => location.to_string(),
+                    _ => format!("Starts in {minutes} minutes"),
+                };
+                notify(&event.summary, &body);
+            }
+            // Forget events that have already started so the set stays small.
+            announced.retain(|id| events.iter().any(|event| event.id == *id));
+        }
+    });
+}
+
 /// Watch every IMAP account on IDLE and sync the moment the server reports new mail.
 ///
 /// One watcher thread per account; the set of watched accounts is shared so a finished watcher
@@ -1650,7 +1745,35 @@ fn spawn_idle_supervisor(app: AppHandle, store: Arc<Mutex<Store>>) {
                     )
                     .unwrap_or(false);
                     if changed {
-                        let _ = start_sync_for(&state, &handle, Some(account.id));
+                        match sync_now(&state, &account) {
+                            Ok(report) => {
+                                if report.fetched > 0 && notifications_enabled(&state) {
+                                    let plural = if report.fetched == 1 { "" } else { "s" };
+                                    notify(
+                                        &format!("New mail in {}", account.email),
+                                        &format!("{} new message{plural}", report.fetched),
+                                    );
+                                }
+                                let _ = handle.emit(
+                                    SYNC_EVENT,
+                                    SyncEvent {
+                                        account_id: account.id,
+                                        report: Some(report),
+                                        error: None,
+                                    },
+                                );
+                            }
+                            Err(error) => {
+                                let _ = handle.emit(
+                                    SYNC_EVENT,
+                                    SyncEvent {
+                                        account_id: account.id,
+                                        report: None,
+                                        error: Some(error),
+                                    },
+                                );
+                            }
+                        }
                     }
                 }
                 if let Ok(mut set) = watching.lock() {
@@ -1839,8 +1962,10 @@ pub fn run() {
             app.manage(AppState {
                 store: Arc::clone(&store),
             });
+            build_tray(app)?;
             spawn_background_worker(app.handle().clone(), Arc::clone(&store));
-            spawn_idle_supervisor(app.handle().clone(), store);
+            spawn_idle_supervisor(app.handle().clone(), Arc::clone(&store));
+            spawn_reminder_worker(store);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
