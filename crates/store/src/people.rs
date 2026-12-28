@@ -29,9 +29,9 @@ fn row_to_signature(row: &rusqlite::Row<'_>) -> rusqlite::Result<Signature> {
 impl Store {
     /// Saved contacts, alphabetically by name.
     pub fn contacts(&self) -> Result<Vec<Contact>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare(&format!("{CONTACT_SELECT} ORDER BY name COLLATE NOCASE, email"))?;
+        let mut stmt = self.conn.prepare(&format!(
+            "{CONTACT_SELECT} ORDER BY name COLLATE NOCASE, email"
+        ))?;
         let out = stmt
             .query_map([], row_to_contact)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -54,7 +54,9 @@ impl Store {
     }
 
     pub fn contact(&self, id: i64) -> Result<Option<Contact>, StoreError> {
-        let mut stmt = self.conn.prepare(&format!("{CONTACT_SELECT} WHERE id = ?1"))?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!("{CONTACT_SELECT} WHERE id = ?1"))?;
         let contact = stmt
             .query_map(params![id], row_to_contact)?
             .next()
@@ -182,12 +184,7 @@ impl Store {
                 self.conn.execute(
                     "INSERT INTO signatures (account_id, name, body, is_default)
                      VALUES (?1, ?2, ?3, ?4)",
-                    params![
-                        input.account_id,
-                        name,
-                        input.body,
-                        input.is_default as i64
-                    ],
+                    params![input.account_id, name, input.body, input.is_default as i64],
                 )?;
                 self.conn.last_insert_rowid()
             }

@@ -413,7 +413,9 @@ fn deliver_message(
         let raw = trpn_transport::message_bytes(&built);
         let retry_at = now_ts() + outbox_backoff(0);
         let store = store.lock().map_err(err)?;
-        store.queue_outbox(account.id, &raw, retry_at).map_err(err)?;
+        store
+            .queue_outbox(account.id, &raw, retry_at)
+            .map_err(err)?;
         return Err(format!("{error}; queued for another attempt"));
     }
 
@@ -429,7 +431,9 @@ fn deliver_message(
                 body: body.to_string(),
             })
             .map_err(err)?;
-        store.move_message(copy.id, &FolderRole::Sent).map_err(err)?;
+        store
+            .move_message(copy.id, &FolderRole::Sent)
+            .map_err(err)?;
     }
 
     if account.imap_host.is_some() {
@@ -500,7 +504,10 @@ fn move_message(id: i64, role: String, state: State<'_, AppState>) -> Result<(),
             .message_summary(id)
             .map_err(err)?
             .ok_or_else(|| format!("unknown message {id}"))?;
-        let folder = match store.folder_by_role(summary.account_id, &role).map_err(err)? {
+        let folder = match store
+            .folder_by_role(summary.account_id, &role)
+            .map_err(err)?
+        {
             Some(folder) => folder,
             None => store
                 .add_folder(summary.account_id, role_label(&role), &role)
@@ -838,8 +845,10 @@ fn save_attachment(
                 .ok_or_else(|| format!("no password stored for {}", account.email))?;
             let raw = trpn_transport::fetch_raw(&account, &password, &mailbox, uid as u32)
                 .map_err(err)?;
-            let (_, bytes) = trpn_transport::extract_attachment(&raw, &meta.filename)
-                .ok_or_else(|| format!("{} is no longer attached to this message", meta.filename))?;
+            let (_, bytes) =
+                trpn_transport::extract_attachment(&raw, &meta.filename).ok_or_else(|| {
+                    format!("{} is no longer attached to this message", meta.filename)
+                })?;
             let path = attachment_path(&directory, &meta.filename)?;
             std::fs::write(&path, &bytes).map_err(err)?;
             {

@@ -4,7 +4,8 @@ use trpn_core::{FolderRole, Rule, RuleAction, RuleField, RuleInput, RuleOperator
 
 use crate::{Store, StoreError};
 
-const RULE_SELECT: &str = "SELECT id, name, enabled, field, operator, value, action, action_value, position FROM rules";
+const RULE_SELECT: &str =
+    "SELECT id, name, enabled, field, operator, value, action, action_value, position FROM rules";
 
 fn row_to_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<Rule> {
     Ok(Rule {
@@ -35,7 +36,9 @@ impl Store {
     pub fn save_rule(&self, input: &RuleInput) -> Result<Rule, StoreError> {
         let value = input.value.trim().to_string();
         if value.is_empty() {
-            return Err(StoreError::Invalid("a rule needs a match value".to_string()));
+            return Err(StoreError::Invalid(
+                "a rule needs a match value".to_string(),
+            ));
         }
         let action_value = input
             .action_value
@@ -87,7 +90,10 @@ impl Store {
 
     pub fn rule(&self, id: i64) -> Result<Option<Rule>, StoreError> {
         let mut stmt = self.conn.prepare(&format!("{RULE_SELECT} WHERE id = ?1"))?;
-        let rule = stmt.query_map(params![id], row_to_rule)?.next().transpose()?;
+        let rule = stmt
+            .query_map(params![id], row_to_rule)?
+            .next()
+            .transpose()?;
         Ok(rule)
     }
 

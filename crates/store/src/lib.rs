@@ -178,7 +178,6 @@ END;
 
 "#;
 
-
 const MIGRATION_002: &str = r#"
 ALTER TABLE outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE outbox ADD COLUMN last_attempt INTEGER;

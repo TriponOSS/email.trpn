@@ -290,7 +290,8 @@ pub fn sync_account(
                     let to_refs: Vec<&str> = parsed.to.iter().map(String::as_str).collect();
                     let snippet = snippet_of(&parsed.body_text);
                     let cleaned_html = parsed.body_html.as_deref().map(sanitize_html);
-                    let thread_id = store.assign_thread(account.id, &parsed.subject, parsed.date)?;
+                    let thread_id =
+                        store.assign_thread(account.id, &parsed.subject, parsed.date)?;
                     let message_id = store.insert_message(&NewMessage {
                         account_id: account.id,
                         folder_id: folder.id,
@@ -351,7 +352,9 @@ fn refresh_flags(session: &mut Session, store: &Store, folder_id: i64) -> Result
         };
         let flags: Vec<String> = fetch.flags().iter().map(|flag| flag.to_string()).collect();
         let read = flags.iter().any(|flag| flag.eq_ignore_ascii_case("\\Seen"));
-        let starred = flags.iter().any(|flag| flag.eq_ignore_ascii_case("\\Flagged"));
+        let starred = flags
+            .iter()
+            .any(|flag| flag.eq_ignore_ascii_case("\\Flagged"));
         if entry.is_read != read || entry.is_starred != starred {
             store.set_flags_from_server(entry.message_id, read, starred)?;
         }
@@ -436,7 +439,9 @@ pub fn fetch_raw(
         .find_map(|fetch| fetch.body().map(<[u8]>::to_vec));
     session.logout().map_err(imap_err)?;
     body.ok_or_else(|| {
-        MailError::Config(format!("message {uid} is no longer available on the server"))
+        MailError::Config(format!(
+            "message {uid} is no longer available on the server"
+        ))
     })
 }
 
@@ -612,7 +617,9 @@ pub fn send_raw_message(account: &Account, password: &str, raw: &[u8]) -> Result
 
     let parsed = mail_parser::MessageParser::default()
         .parse(raw)
-        .ok_or_else(|| MailError::Config("the queued message could not be read back".to_string()))?;
+        .ok_or_else(|| {
+            MailError::Config("the queued message could not be read back".to_string())
+        })?;
     let from = parsed
         .from()
         .and_then(|list| list.first())
@@ -622,7 +629,10 @@ pub fn send_raw_message(account: &Account, password: &str, raw: &[u8]) -> Result
         .map_err(|err| MailError::Config(err.to_string()))?;
 
     let mut recipients: Vec<Address> = Vec::new();
-    for list in [parsed.to(), parsed.cc(), parsed.bcc()].into_iter().flatten() {
+    for list in [parsed.to(), parsed.cc(), parsed.bcc()]
+        .into_iter()
+        .flatten()
+    {
         for address in list.iter() {
             if let Some(address) = address.address() {
                 if let Ok(address) = address.parse::<Address>() {
@@ -631,8 +641,8 @@ pub fn send_raw_message(account: &Account, password: &str, raw: &[u8]) -> Result
             }
         }
     }
-    let envelope = Envelope::new(Some(from), recipients)
-        .map_err(|err| MailError::Config(err.to_string()))?;
+    let envelope =
+        Envelope::new(Some(from), recipients).map_err(|err| MailError::Config(err.to_string()))?;
     smtp_transport(account, password)?
         .send_raw(&envelope, raw)
         .map_err(|err| MailError::Config(err.to_string()))?;

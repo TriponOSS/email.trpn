@@ -14,7 +14,9 @@ pub struct OutboxItem {
 
 impl Store {
     pub fn settings(&self) -> Result<Vec<Setting>, StoreError> {
-        let mut stmt = self.conn.prepare("SELECT key, value FROM settings ORDER BY key")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, value FROM settings ORDER BY key")?;
         let out = stmt
             .query_map([], |row| {
                 Ok(Setting {
@@ -99,7 +101,8 @@ impl Store {
                 )?;
             }
             None => {
-                self.conn.execute("DELETE FROM outbox WHERE id = ?1", params![id])?;
+                self.conn
+                    .execute("DELETE FROM outbox WHERE id = ?1", params![id])?;
             }
         }
         Ok(())
