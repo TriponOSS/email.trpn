@@ -1,11 +1,13 @@
 <script lang="ts">
   import {
+    Archive,
     ArrowLeft,
     CalendarDays,
     Check,
+    ChevronDown,
     ChevronLeft,
     ChevronRight,
-    Folder,
+    ChevronUp,
     Mail,
     MailOpen,
     Moon,
@@ -16,6 +18,7 @@
     ReplyAll,
     Search,
     Settings,
+    ShieldAlert,
     ShieldCheck,
     SquarePen,
     Star,
@@ -34,15 +37,17 @@
   let { name, size = 18, filled = false }: Props = $props();
 
   const icons = {
+    archive: Archive,
     arrowLeft: ArrowLeft,
     attach: Paperclip,
     calendar: CalendarDays,
     check: Check,
+    chevronDown: ChevronDown,
     chevronLeft: ChevronLeft,
     chevronRight: ChevronRight,
+    chevronUp: ChevronUp,
     close: X,
     compose: SquarePen,
-    folder: Folder,
     forward: Forward,
     mail: Mail,
     mailOpen: MailOpen,
@@ -54,6 +59,7 @@
     search: Search,
     settings: Settings,
     shield: ShieldCheck,
+    spam: ShieldAlert,
     star: Star,
     sun: Sun,
     trash: Trash2

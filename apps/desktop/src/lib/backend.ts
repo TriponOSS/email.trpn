@@ -42,6 +42,8 @@ export interface Backend {
   /** Create or update a draft in the account's Drafts folder. */
   saveDraft(input: DraftInput): Promise<MessageSummary>;
   deleteMessage(id: number): Promise<void>;
+  /** Move a message into the account folder with the given role. */
+  moveMessage(id: number, role: FolderRole): Promise<void>;
   searchMessages(query: string, sort: MailSort): Promise<MessageSummary[]>;
   setRead(id: number, read: boolean): Promise<void>;
   setStarred(id: number, starred: boolean): Promise<void>;
@@ -71,6 +73,7 @@ const tauriBackend: Backend = {
   getMessage: (id) => invoke<MessageBody | null>('get_message', { id }),
   saveDraft: (input) => invoke<MessageSummary>('save_draft', { input }),
   deleteMessage: (id) => invoke<void>('delete_message', { id }),
+  moveMessage: (id, role) => invoke<void>('move_message', { id, role }),
   searchMessages: (query, sort) => invoke<MessageSummary[]>('search_messages', { query, sort }),
   setRead: (id, read) => invoke<void>('set_read', { id, read }),
   setStarred: (id, starred) => invoke<void>('set_starred', { id, starred }),

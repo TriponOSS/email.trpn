@@ -30,12 +30,11 @@
     onaccountschange
   }: Props = $props();
 
-  type Category = 'appearance' | 'accounts' | 'providers' | 'about';
+  type Category = 'appearance' | 'accounts' | 'about';
 
   const categories: Array<{ id: Category; label: string; sub: string; icon: string }> = [
     { id: 'appearance', label: 'Appearance', sub: 'Theme', icon: 'sun' },
     { id: 'accounts', label: 'Accounts', sub: 'Inboxes and providers', icon: 'mail' },
-    { id: 'providers', label: 'Providers', sub: 'Presets and servers', icon: 'folder' },
     { id: 'about', label: 'About', sub: 'Version and policies', icon: 'shield' }
   ];
 
@@ -216,9 +215,9 @@
         {/if}
       </div>
     </Card>
-  {:else if category === 'providers'}
+
     <Card class="p-4">
-      <h2 class="font-display text-base font-semibold tracking-tight">Supported providers</h2>
+      <h2 class="font-display text-base font-semibold tracking-tight">Provider catalogue</h2>
       <p class="mt-1 text-xs text-muted-foreground">
         {providers.length} presets, plus any standard IMAP/SMTP server. Sign-in flows land with mail
         sync in M1.

@@ -676,6 +676,22 @@ impl Store {
         Ok(())
     }
 
+    /// Move a message into the account folder with the given role, creating it when missing.
+    pub fn move_message(&self, id: i64, role: &FolderRole) -> Result<(), StoreError> {
+        if matches!(role, FolderRole::Custom) {
+            return Ok(());
+        }
+        let summary = self
+            .message_summary(id)?
+            .ok_or_else(|| StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows))?;
+        let folder = self.ensure_folder(summary.account_id, folder_role_label(role), role)?;
+        self.conn.execute(
+            "UPDATE messages SET folder_id = ?1 WHERE id = ?2",
+            params![folder.id, id],
+        )?;
+        Ok(())
+    }
+
     /// Find a folder by role, creating it when the account does not have one yet.
     pub fn ensure_folder(
         &self,
@@ -1076,6 +1092,30 @@ mod tests {
 
         store.delete_note(note.id).unwrap();
         assert!(store.notes().unwrap().is_empty());
+    }
+
+    #[test]
+    fn messages_move_between_role_folders() {
+        let store = Store::open_in_memory().unwrap();
+        let account = store
+            .add_account("mara@example.com", "Mara", "custom", &AccountKind::Imap, None)
+            .unwrap();
+        let inbox = store.add_folder(account.id, "Inbox", &FolderRole::Inbox).unwrap();
+        let id = seed_message(&store, inbox.id);
+
+        store.move_message(id, &FolderRole::Archive).unwrap();
+        let archived = store.message_summary(id).unwrap().unwrap();
+        assert_eq!(archived.folder_name, "Archive");
+        assert!(store.messages(inbox.id, "date").unwrap().is_empty());
+
+        store.move_message(id, &FolderRole::Trash).unwrap();
+        assert_eq!(
+            store.message_summary(id).unwrap().unwrap().folder_name,
+            "Trash"
+        );
+
+        store.move_message(id, &FolderRole::Inbox).unwrap();
+        assert_eq!(store.messages(inbox.id, "date").unwrap().len(), 1);
     }
 
     #[test]

@@ -4,6 +4,7 @@
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
   import Input from './components/ui/Input.svelte';
+  import Select from './components/ui/Select.svelte';
 
   interface Props {
     providers: ProviderPreset[];
@@ -69,15 +70,13 @@
     <form class="mt-4 space-y-3" onsubmit={submit}>
       <label class="block">
         <span class="mb-1.5 block text-xs font-medium">Provider</span>
-        <select
+        <Select
+          class="[&>button]:h-9 [&>button]:text-sm"
+          ariaLabel="Provider"
           value={selected?.id ?? ''}
-          onchange={(e) => (provider = e.currentTarget.value)}
-          class="h-9 w-full rounded-md border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
-        >
-          {#each providers as preset (preset.id)}
-            <option value={preset.id}>{preset.label}</option>
-          {/each}
-        </select>
+          options={providers.map((preset) => ({ value: preset.id, label: preset.label }))}
+          onchange={(next) => (provider = next)}
+        />
       </label>
 
       {#if selected}

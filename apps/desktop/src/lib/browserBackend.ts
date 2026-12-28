@@ -195,6 +195,9 @@ export function createBrowserBackend(): Backend {
     deleteMessage: async () => {
       throw new Error(NO_STORE);
     },
+    moveMessage: async () => {
+      throw new Error(NO_STORE);
+    },
     searchMessages: async () => [],
     setRead: async () => {
       throw new Error(NO_STORE);

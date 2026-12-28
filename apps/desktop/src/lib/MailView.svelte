@@ -1,6 +1,13 @@
 <script lang="ts">
   import { backend } from './backend';
-  import type { Account, Folder, MailSort, MessageBody, MessageSummary } from './types';
+  import type {
+    Account,
+    Folder,
+    FolderRole,
+    MailSort,
+    MessageBody,
+    MessageSummary
+  } from './types';
   import { avatarTint, formatBytes, formatFullDate, formatTime, initials } from './format';
   import { sidemenu, type SideMenu, type SideMenuItem } from './sidemenu.svelte';
   import { cn } from './cn';
@@ -8,6 +15,7 @@
   import Button from './components/ui/Button.svelte';
   import Input from './components/ui/Input.svelte';
   import Textarea from './components/ui/Textarea.svelte';
+  import Select from './components/ui/Select.svelte';
   import Card from './components/ui/Card.svelte';
 
   interface Props {
@@ -88,9 +96,22 @@
   const defaultAccountId = $derived(
     typeof scope === 'number' ? scope : (accounts[0]?.id ?? null)
   );
+  let recipientsOpen = $state(false);
+
   const selectedIsDraft = $derived(
     selected !== null && folders.some((f) => f.id === selected?.folderId && f.role === 'drafts')
   );
+  const inTrash = $derived(
+    selected !== null && folders.some((f) => f.id === selected?.folderId && f.role === 'trash')
+  );
+  const inSpam = $derived(
+    selected !== null && folders.some((f) => f.id === selected?.folderId && f.role === 'spam')
+  );
+  const recipientsLine = $derived.by(() => {
+    if (!selected) return '';
+    const list = selected.to.length > 0 ? selected.to : [selected.fromEmail ?? ''];
+    return list.filter(Boolean).join(', ');
+  });
 
   function ownEmailFor(accountId: number): string | null {
     return accounts.find((a) => a.id === accountId)?.email ?? null;
@@ -240,6 +261,43 @@
       error = errorText(err);
     }
   }
+
+  async function moveSelected(role: FolderRole) {
+    const current = selected;
+    if (!current) return;
+    try {
+      await backend.moveMessage(current.id, role);
+      closeReader();
+      await reloadStream();
+    } catch (err) {
+      error = errorText(err);
+    }
+  }
+
+  async function trashSelected() {
+    if (inTrash) {
+      await deleteSelected();
+      return;
+    }
+    await moveSelected('trash');
+  }
+
+  const inboxOptions = $derived([
+    {
+      value: 'all',
+      label: scope === 'all' ? 'Inbox + Archive' : 'All mail'
+    },
+    ...folders.map((folder) => ({
+      value: String(folder.id),
+      label: folder.unread > 0 ? `${folder.name} (${folder.unread})` : folder.name
+    }))
+  ]);
+
+  const sortOptions = [
+    { value: 'date', label: 'Newest' },
+    { value: 'sender', label: 'Sender' },
+    { value: 'account', label: 'Account' }
+  ];
 
   function selectInbox(value: string) {
     if (value === 'all') {
@@ -518,30 +576,22 @@
     <div class="flex shrink-0 items-center gap-2 px-3.5 py-2 text-[11px] text-muted-foreground">
       <span class="truncate font-medium">{searching ? 'Search results' : streamTitle}</span>
       <span class="shrink-0">{shown.length}</span>
-      <select
-        onchange={(e) => selectInbox(e.currentTarget.value)}
-        class="ml-auto h-7 min-w-0 max-w-40 shrink cursor-pointer truncate rounded-md border border-input bg-transparent px-1.5 text-[11px] outline-none focus-visible:border-ring"
-        aria-label="Inbox"
-        title="Inbox"
-      >
-        <option value="all" selected={activeFolderId === null}>
-          {scope === 'all' ? 'Inbox + Archive' : 'All mail'}
-        </option>
-        {#each folders as folder (folder.id)}
-          <option value={String(folder.id)} selected={folder.id === activeFolderId}>
-            {folder.unread > 0 ? `${folder.name} (${folder.unread})` : folder.name}
-          </option>
-        {/each}
-      </select>
-      <select
-        onchange={(e) => (sort = e.currentTarget.value as MailSort)}
-        class="h-7 shrink-0 cursor-pointer rounded-md border border-input bg-transparent px-1.5 text-[11px] outline-none focus-visible:border-ring"
-        aria-label="Sort messages"
-      >
-        <option value="date" selected={sort === 'date'}>Newest</option>
-        <option value="sender" selected={sort === 'sender'}>Sender</option>
-        <option value="account" selected={sort === 'account'}>Account</option>
-      </select>
+      <Select
+        class="ml-auto w-44 shrink"
+        ariaLabel="Inbox"
+        value={activeFolderId === null ? 'all' : String(activeFolderId)}
+        options={inboxOptions}
+        onchange={selectInbox}
+        align="end"
+      />
+      <Select
+        class="w-28 shrink-0"
+        ariaLabel="Sort messages"
+        value={sort}
+        options={sortOptions}
+        onchange={(next) => (sort = next as MailSort)}
+        align="end"
+      />
     </div>
 
     <div class="scroll-area min-h-0 flex-1 space-y-0.5 px-1.5 pb-1.5" role="listbox" aria-label="Messages">
@@ -639,126 +689,203 @@
     </div>
   </Card>
 
-  <Card class="reader overflow-hidden">
+  <div class="reader flex min-h-0 min-w-0 flex-col gap-2">
     {#if selected}
-      <div class="flex h-12 shrink-0 items-center gap-1 px-2 py-1">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          class="back-btn"
-          onclick={closeReader}
-          aria-label="Back to messages"
-          title="Back"
+      <div class="flex shrink-0 items-start gap-2 px-0.5">
+        <h2
+          class="font-display min-w-0 flex-1 text-xl leading-snug font-semibold tracking-tight text-balance"
         >
-          <Icon name="arrowLeft" size={16} />
-        </Button>
-        <div class="ml-auto flex items-center gap-0.5">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onclick={() => reply(false)}
-            aria-label="Reply"
-            title="Reply"
-          >
-            <Icon name="reply" size={15} />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onclick={() => reply(true)}
-            aria-label="Reply all"
-            title="Reply all"
-          >
-            <Icon name="replyAll" size={15} />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onclick={forward}
-            aria-label="Forward"
-            title="Forward"
-          >
-            <Icon name="forward" size={15} />
-          </Button>
-          {#if selectedIsDraft}
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onclick={editDraft}
-              aria-label="Edit draft"
-              title="Edit draft"
-            >
-              <Icon name="compose" size={15} />
-            </Button>
-          {/if}
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onclick={starSelected}
-            aria-label={selected.isStarred ? 'Unstar' : 'Star'}
-            aria-pressed={selected.isStarred}
-            title={selected.isStarred ? 'Unstar' : 'Star'}
-          >
-            <Icon name="star" size={15} filled={selected.isStarred} />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onclick={() => void toggleSelectedRead()}
-            aria-label={selected.isRead ? 'Mark as unread' : 'Mark as read'}
-            title={selected.isRead ? 'Mark as unread' : 'Mark as read'}
-          >
-            <Icon name={selected.isRead ? 'mailOpen' : 'mail'} size={15} />
-          </Button>
-          {#if selectedIsDraft}
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              class="hover:text-destructive"
-              onclick={() => void deleteSelected()}
-              aria-label="Discard draft"
-              title="Discard draft"
-            >
-              <Icon name="trash" size={15} />
-            </Button>
-          {/if}
-        </div>
+          {selected.subject || '(no subject)'}
+        </h2>
+        {#if !selected.isRead}
+          <span
+            class="mt-2 size-2 shrink-0 rounded-full bg-destructive"
+            title="Unread"
+            aria-label="Unread"
+            role="img"
+          ></span>
+        {/if}
       </div>
+    {/if}
 
-      <div class="scroll-area min-h-0 flex-1">
-        <article class="mx-auto max-w-2xl px-5 py-5 sm:px-7">
-          <h2 class="font-display text-xl leading-snug font-semibold tracking-tight text-balance">
-            {selected.subject || '(no subject)'}
-          </h2>
-
-          <div class="mt-4 flex items-start gap-3">
-            <div
-              class="flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white"
-              style:background={avatarTint(selected.fromEmail ?? selected.subject)}
-              aria-hidden="true"
+    <Card class="min-h-0 flex-1 overflow-hidden">
+      {#if selected}
+        <div class="flex shrink-0 items-center gap-2 px-4 pt-3">
+          <span class="w-10 shrink-0 text-[11px] text-muted-foreground">From</span>
+          <span
+            class="flex size-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-white"
+            style:background={avatarTint(selected.fromEmail ?? selected.subject)}
+            aria-hidden="true"
+          >
+            {initials(selected.fromName, selected.fromEmail ?? '?')}
+          </span>
+          <span class="min-w-0 shrink truncate text-[13px] font-medium">
+            {selected.fromName ?? selected.fromEmail ?? 'Unknown sender'}
+          </span>
+          {#if selected.fromEmail}
+            <span class="hidden min-w-0 truncate font-mono text-[11px] text-muted-foreground sm:inline">
+              &lt;{selected.fromEmail}&gt;
+            </span>
+          {/if}
+          <div class="ml-auto flex shrink-0 items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onclick={starSelected}
+              aria-label={selected.isStarred ? 'Unstar' : 'Star'}
+              aria-pressed={selected.isStarred}
+              title={selected.isStarred ? 'Unstar' : 'Star'}
             >
-              {initials(selected.fromName, selected.fromEmail ?? '?')}
-            </div>
-            <div class="min-w-0 flex-1">
-              <p class="truncate text-[13px] font-medium">
-                {selected.fromName ?? selected.fromEmail ?? 'Unknown sender'}
-              </p>
-              <p class="truncate text-xs text-muted-foreground">
-                {selected.fromEmail ?? ''}
-                {#if selected.to.length > 0}· to {selected.to.join(', ')}{/if}
-                {#if selected.cc.length > 0}· cc {selected.cc.join(', ')}{/if}
-              </p>
-            </div>
+              <Icon name="star" size={14} filled={selected.isStarred} />
+            </Button>
             <time
               class="shrink-0 text-[11px] text-muted-foreground"
               datetime={new Date(selected.date * 1000).toISOString()}
             >
-              {formatFullDate(selected.date)}
+              {formatTime(selected.date)}
             </time>
           </div>
+        </div>
 
+        <div class="flex shrink-0 items-center gap-2 px-4 pt-1.5">
+          <span class="w-10 shrink-0 text-[11px] text-muted-foreground">To</span>
+          <p class="min-w-0 flex-1 truncate text-[13px] text-foreground/90">{recipientsLine}</p>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onclick={() => (recipientsOpen = !recipientsOpen)}
+            aria-expanded={recipientsOpen}
+            aria-label={recipientsOpen ? 'Hide recipients' : 'Show recipients'}
+            title={recipientsOpen ? 'Hide recipients' : 'Show recipients'}
+          >
+            <Icon name={recipientsOpen ? 'chevronUp' : 'chevronDown'} size={14} />
+          </Button>
+        </div>
+
+        {#if recipientsOpen}
+          <dl class="shrink-0 space-y-0.5 px-4 pt-1 text-[11px] leading-relaxed text-muted-foreground">
+            <div class="flex gap-1.5">
+              <dt class="w-10 shrink-0">to</dt>
+              <dd class="min-w-0 break-words">{selected.to.join(', ') || '—'}</dd>
+            </div>
+            {#if selected.cc.length > 0}
+              <div class="flex gap-1.5">
+                <dt class="w-10 shrink-0">cc</dt>
+                <dd class="min-w-0 break-words">{selected.cc.join(', ')}</dd>
+              </div>
+            {/if}
+            <div class="flex gap-1.5">
+              <dt class="w-10 shrink-0">date</dt>
+              <dd>{formatFullDate(selected.date)}</dd>
+            </div>
+          </dl>
+        {/if}
+
+        <div class="flex shrink-0 items-center gap-2 px-4 py-3">
+          <div class="flex items-center rounded-md border border-input/60">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="back-btn rounded-none"
+              onclick={closeReader}
+              aria-label="Back to messages"
+              title="Back"
+            >
+              <Icon name="arrowLeft" size={15} />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="rounded-none"
+              onclick={() => void moveSelected('archive')}
+              aria-label="Archive"
+              title="Archive"
+            >
+              <Icon name="archive" size={15} />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="rounded-none"
+              onclick={() => void trashSelected()}
+              aria-label={inTrash ? 'Delete permanently' : 'Move to trash'}
+              title={inTrash ? 'Delete permanently' : 'Move to trash'}
+            >
+              <Icon name="trash" size={15} />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="rounded-none"
+              onclick={() => void moveSelected(inSpam ? 'inbox' : 'spam')}
+              aria-label={inSpam ? 'Not spam' : 'Mark as spam'}
+              title={inSpam ? 'Not spam' : 'Mark as spam'}
+            >
+              <Icon name={inSpam ? 'mail' : 'spam'} size={15} />
+            </Button>
+          </div>
+
+          <div class="ml-auto flex items-center rounded-md border border-input/60">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="rounded-none"
+              onclick={() => reply(false)}
+              aria-label="Reply"
+              title="Reply"
+            >
+              <Icon name="reply" size={15} />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="rounded-none"
+              onclick={() => reply(true)}
+              aria-label="Reply all"
+              title="Reply all"
+            >
+              <Icon name="replyAll" size={15} />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="rounded-none"
+              onclick={forward}
+              aria-label="Forward"
+              title="Forward"
+            >
+              <Icon name="forward" size={15} />
+            </Button>
+            {#if selectedIsDraft}
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                class="rounded-none"
+                onclick={editDraft}
+                aria-label="Edit draft"
+                title="Edit draft"
+              >
+                <Icon name="compose" size={15} />
+              </Button>
+            {/if}
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="rounded-none"
+              onclick={() => void toggleSelectedRead()}
+              aria-label={selected.isRead ? 'Mark as unread' : 'Mark as read'}
+              title={selected.isRead ? 'Mark as unread' : 'Mark as read'}
+            >
+              <Icon name={selected.isRead ? 'mailOpen' : 'mail'} size={15} />
+            </Button>
+          </div>
+        </div>
+
+        <div class="h-px shrink-0 bg-border/60"></div>
+
+        <div class="scroll-area min-h-0 flex-1 px-4 py-4">
           {#if selected.attachments.length > 0}
-            <div class="mt-4 flex flex-wrap gap-2">
+            <div class="mb-4 flex flex-wrap gap-2">
               {#each selected.attachments as att (att.id)}
                 <span class="inline-flex items-center gap-1.5 rounded-md bg-muted/40 px-2.5 py-1.5 text-xs">
                   <Icon name="attach" size={13} />
@@ -769,7 +896,7 @@
             </div>
           {/if}
 
-          <div class="mt-6 text-sm leading-relaxed text-foreground/90">
+          <div class="text-sm leading-relaxed text-foreground/90">
             {#if paragraphs.length > 0}
               {#each paragraphs as paragraph}
                 <p class="mb-3 whitespace-pre-wrap last:mb-0">{paragraph}</p>
@@ -782,9 +909,8 @@
               <p class="text-xs text-muted-foreground">This message is empty.</p>
             {/if}
           </div>
-        </article>
-      </div>
-    {:else}
+        </div>
+      {:else}
       <div class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
         <div class="flex size-11 items-center justify-center rounded-full bg-muted text-muted-foreground">
           <Icon name="mailOpen" size={20} />
@@ -802,8 +928,9 @@
           <p class="text-xs text-muted-foreground">Pick a conversation from the list to read it.</p>
         {/if}
       </div>
-    {/if}
-  </Card>
+      {/if}
+    </Card>
+  </div>
 </div>
 
 {#if composer.open}

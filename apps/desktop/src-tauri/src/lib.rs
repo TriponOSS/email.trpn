@@ -142,6 +142,13 @@ fn delete_message(id: i64, state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn move_message(id: i64, role: String, state: State<'_, AppState>) -> Result<(), String> {
+    let role = FolderRole::from_db(&role);
+    let store = state.store.lock().map_err(err)?;
+    store.move_message(id, &role).map_err(err)
+}
+
+#[tauri::command]
 fn delete_account(id: i64, state: State<'_, AppState>) -> Result<(), String> {
     let store = state.store.lock().map_err(err)?;
     store.delete_account(id).map_err(err)
@@ -202,6 +209,7 @@ pub fn run() {
             get_message,
             save_draft,
             delete_message,
+            move_message,
             search_messages,
             set_read,
             set_starred,
