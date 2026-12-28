@@ -4,7 +4,9 @@
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
   import Input from './components/ui/Input.svelte';
-  import Select from './components/ui/Select.svelte';
+  import Badge from './components/ui/Badge.svelte';
+  import ProviderLogo from './ProviderLogo.svelte';
+  import { cn } from './cn';
 
   interface Props {
     providers: ProviderPreset[];
@@ -14,9 +16,10 @@
 
   let { providers, onclose, oncreated }: Props = $props();
 
+  let step = $state<1 | 2 | 3>(1);
+  let provider = $state('');
   let email = $state('');
   let displayName = $state('');
-  let provider = $state('');
   let password = $state('');
   let username = $state('');
   let imapHost = $state('');
@@ -27,16 +30,24 @@
   let error = $state<string | null>(null);
   let saving = $state(false);
 
-  const selected = $derived(providers.find((p) => p.id === provider) ?? providers[0] ?? null);
+  const selected = $derived(providers.find((p) => p.id === provider) ?? null);
+
+  const steps: Array<{ id: 1 | 2 | 3; label: string }> = [
+    { id: 1, label: 'Provider' },
+    { id: 2, label: 'Sign in' },
+    { id: 3, label: 'Review' }
+  ];
 
   const passwordHint = $derived.by(() => {
     if (!selected) return 'Password';
-    if (selected.auth === 'oauth2') return 'App password (OAuth2 sign-in lands with mail sync)';
+    if (selected.auth === 'oauth2') return 'App password (OAuth2 arrives with mail sync)';
     if (selected.auth === 'appPassword') return 'App password';
     return 'Password';
   });
 
-  // Prefill the server fields whenever the chosen provider changes.
+  const emailValid = $derived(email.includes('@') && email.trim().length > 3);
+
+  // Prefill server fields whenever the chosen provider changes.
   $effect(() => {
     const preset = selected;
     if (!preset) return;
@@ -48,13 +59,17 @@
     manualOpen = preset.imapHost === null;
   });
 
+  function chooseProvider(id: string) {
+    provider = id;
+    step = 2;
+  }
+
   function portValue(value: string): number | null {
     const parsed = Number(value.trim());
     return value.trim() !== '' && Number.isFinite(parsed) ? parsed : null;
   }
 
-  async function submit(event: SubmitEvent) {
-    event.preventDefault();
+  async function submit() {
     if (saving || !selected) return;
     saving = true;
     error = null;
@@ -74,7 +89,6 @@
       onclose();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
-    } finally {
       saving = false;
     }
   }
@@ -82,7 +96,7 @@
 
 <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
   <div
-    class="scroll-area max-h-[90vh] w-full max-w-md rounded-xl bg-card p-5 text-card-foreground shadow-[0_20px_50px_-20px_rgba(0,0,0,0.8)]"
+    class="scroll-area max-h-[92vh] w-full max-w-2xl rounded-xl bg-card p-5 text-card-foreground shadow-[0_20px_50px_-20px_rgba(0,0,0,0.8)]"
     role="dialog"
     aria-modal="true"
     aria-labelledby="add-account-title"
@@ -92,7 +106,7 @@
       <div>
         <h2 id="add-account-title" class="font-display text-lg font-semibold">Add account</h2>
         <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
-          Credentials go to the OS keyring; server endpoints stay in the local database.
+          Passwords go to the OS keyring; server endpoints stay in the local database.
         </p>
       </div>
       <Button variant="ghost" size="icon-sm" onclick={onclose} aria-label="Close">
@@ -100,140 +114,262 @@
       </Button>
     </div>
 
-    <form class="mt-4 space-y-3" onsubmit={submit}>
-      <label class="block">
-        <span class="mb-1.5 block text-xs font-medium">Provider</span>
-        <Select
-          class="[&>button]:h-9 [&>button]:text-sm"
-          ariaLabel="Provider"
-          value={selected?.id ?? ''}
-          options={providers.map((preset) => ({ value: preset.id, label: preset.label }))}
-          onchange={(next) => (provider = next)}
-        />
-      </label>
+    <ol class="mt-4 flex items-center gap-2" aria-label="Steps">
+      {#each steps as entry, index (entry.id)}
+        <li class="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            class={cn(
+              'flex items-center gap-2 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors',
+              step === entry.id
+                ? 'bg-primary text-primary-foreground'
+                : step > entry.id
+                  ? 'cursor-pointer bg-accent text-accent-foreground'
+                  : 'text-muted-foreground'
+            )}
+            onclick={() => {
+              if (entry.id < step) step = entry.id;
+            }}
+            disabled={entry.id >= step}
+            aria-current={step === entry.id ? 'step' : undefined}
+          >
+            <span class="flex size-4 items-center justify-center rounded-full bg-black/20 text-[10px]">
+              {index + 1}
+            </span>
+            {entry.label}
+          </button>
+          {#if index < steps.length - 1}
+            <span class="h-px w-6 bg-border/70" aria-hidden="true"></span>
+          {/if}
+        </li>
+      {/each}
+    </ol>
 
-      <label class="block">
-        <span class="mb-1.5 block text-xs font-medium">Email address</span>
-        <Input
-          type="email"
-          required
-          value={email}
-          oninput={(e) => (email = e.currentTarget.value)}
-          placeholder="you@example.com"
-          autocomplete="email"
-        />
-      </label>
-
-      <label class="block">
-        <span class="mb-1.5 block text-xs font-medium">Display name</span>
-        <Input
-          value={displayName}
-          oninput={(e) => (displayName = e.currentTarget.value)}
-          placeholder="Optional"
-          autocomplete="name"
-        />
-      </label>
-
-      <label class="block">
-        <span class="mb-1.5 block text-xs font-medium">Password</span>
-        <Input
-          type="password"
-          value={password}
-          oninput={(e) => (password = e.currentTarget.value)}
-          placeholder={passwordHint}
-          autocomplete="current-password"
-        />
-      </label>
-
-      <div>
-        <button
-          type="button"
-          class="flex w-full cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-          onclick={() => (manualOpen = !manualOpen)}
-          aria-expanded={manualOpen}
-        >
-          <Icon name={manualOpen ? 'chevronUp' : 'chevronDown'} size={13} />
-          Server settings
-        </button>
-
-        {#if manualOpen}
-          <div class="mt-2 space-y-2 rounded-lg bg-muted/30 p-3">
-            <div class="grid grid-cols-[minmax(0,1fr)_72px] gap-2">
-              <label class="block">
-                <span class="mb-1 block text-[11px] text-muted-foreground">IMAP host</span>
-                <Input
-                  value={imapHost}
-                  oninput={(e) => (imapHost = e.currentTarget.value)}
-                  placeholder="imap.example.com"
-                  autocomplete="off"
-                  spellcheck="false"
-                  class="h-8 text-xs"
-                />
-              </label>
-              <label class="block">
-                <span class="mb-1 block text-[11px] text-muted-foreground">Port</span>
-                <Input
-                  value={imapPort}
-                  oninput={(e) => (imapPort = e.currentTarget.value)}
-                  placeholder="993"
-                  autocomplete="off"
-                  class="h-8 text-xs"
-                />
-              </label>
-            </div>
-            <div class="grid grid-cols-[minmax(0,1fr)_72px] gap-2">
-              <label class="block">
-                <span class="mb-1 block text-[11px] text-muted-foreground">SMTP host</span>
-                <Input
-                  value={smtpHost}
-                  oninput={(e) => (smtpHost = e.currentTarget.value)}
-                  placeholder="smtp.example.com"
-                  autocomplete="off"
-                  spellcheck="false"
-                  class="h-8 text-xs"
-                />
-              </label>
-              <label class="block">
-                <span class="mb-1 block text-[11px] text-muted-foreground">Port</span>
-                <Input
-                  value={smtpPort}
-                  oninput={(e) => (smtpPort = e.currentTarget.value)}
-                  placeholder="465"
-                  autocomplete="off"
-                  class="h-8 text-xs"
-                />
-              </label>
-            </div>
-            <label class="block">
-              <span class="mb-1 block text-[11px] text-muted-foreground">Login name (optional)</span>
-              <Input
-                value={username}
-                oninput={(e) => (username = e.currentTarget.value)}
-                placeholder={email || 'you@example.com'}
-                autocomplete="off"
-                class="h-8 text-xs"
-              />
-            </label>
+    {#if step === 1}
+      <div class="mt-4 grid grid-cols-2 gap-px overflow-hidden rounded-lg bg-border/50 sm:grid-cols-3 lg:grid-cols-4">
+        {#each providers as preset (preset.id)}
+          <button
+            type="button"
+            class={cn(
+              'relative flex cursor-pointer flex-col items-center gap-2 bg-background px-3 py-3.5 text-center transition-colors outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-primary/60',
+              preset.id === provider && 'bg-accent/70'
+            )}
+            onclick={() => chooseProvider(preset.id)}
+            title={preset.label}
+          >
+            <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/40">
+              <ProviderLogo id={preset.id} label={preset.label} size={20} />
+            </span>
+            <span class="w-full truncate text-[12px] font-medium">{preset.label}</span>
+            {#if preset.experimental}
+              <span
+                class="absolute top-2 right-2 size-1.5 rounded-full bg-primary"
+                title="Uses an unofficial API"
+                aria-label="Unofficial API"
+                role="img"
+              ></span>
+            {/if}
+          </button>
+        {/each}
+      </div>
+    {:else if step === 2}
+      <div class="mt-4 space-y-3">
+        {#if selected}
+          <div class="flex items-center gap-3 rounded-lg bg-muted/30 p-3">
+            <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-background">
+              <ProviderLogo id={selected.id} label={selected.label} size={18} />
+            </span>
+            <span class="min-w-0 flex-1 truncate text-[13px] font-medium">{selected.label}</span>
+            {#if selected.experimental}
+              <Badge variant="accent">unofficial</Badge>
+            {/if}
           </div>
         {/if}
+
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium">Email address</span>
+          <Input
+            type="email"
+            value={email}
+            oninput={(e) => (email = e.currentTarget.value)}
+            placeholder="you@example.com"
+            autocomplete="email"
+          />
+        </label>
+
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium">Display name</span>
+          <Input
+            value={displayName}
+            oninput={(e) => (displayName = e.currentTarget.value)}
+            placeholder="Optional"
+            autocomplete="name"
+          />
+        </label>
+
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium">Password</span>
+          <Input
+            type="password"
+            value={password}
+            oninput={(e) => (password = e.currentTarget.value)}
+            placeholder={passwordHint}
+            autocomplete="current-password"
+          />
+        </label>
+
+        <div>
+          <button
+            type="button"
+            class="flex w-full cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            onclick={() => (manualOpen = !manualOpen)}
+            aria-expanded={manualOpen}
+          >
+            <Icon name={manualOpen ? 'chevronUp' : 'chevronDown'} size={13} />
+            Server settings
+          </button>
+
+          {#if manualOpen}
+            <div class="mt-2 space-y-2 rounded-lg bg-muted/30 p-3">
+              <div class="grid grid-cols-[minmax(0,1fr)_72px] gap-2">
+                <label class="block">
+                  <span class="mb-1 block text-[11px] text-muted-foreground">IMAP host</span>
+                  <Input
+                    value={imapHost}
+                    oninput={(e) => (imapHost = e.currentTarget.value)}
+                    placeholder="imap.example.com"
+                    autocomplete="off"
+                    spellcheck="false"
+                    class="h-8 text-xs"
+                  />
+                </label>
+                <label class="block">
+                  <span class="mb-1 block text-[11px] text-muted-foreground">Port</span>
+                  <Input
+                    value={imapPort}
+                    oninput={(e) => (imapPort = e.currentTarget.value)}
+                    placeholder="993"
+                    autocomplete="off"
+                    class="h-8 text-xs"
+                  />
+                </label>
+              </div>
+              <div class="grid grid-cols-[minmax(0,1fr)_72px] gap-2">
+                <label class="block">
+                  <span class="mb-1 block text-[11px] text-muted-foreground">SMTP host</span>
+                  <Input
+                    value={smtpHost}
+                    oninput={(e) => (smtpHost = e.currentTarget.value)}
+                    placeholder="smtp.example.com"
+                    autocomplete="off"
+                    spellcheck="false"
+                    class="h-8 text-xs"
+                  />
+                </label>
+                <label class="block">
+                  <span class="mb-1 block text-[11px] text-muted-foreground">Port</span>
+                  <Input
+                    value={smtpPort}
+                    oninput={(e) => (smtpPort = e.currentTarget.value)}
+                    placeholder="465"
+                    autocomplete="off"
+                    class="h-8 text-xs"
+                  />
+                </label>
+              </div>
+              <label class="block">
+                <span class="mb-1 block text-[11px] text-muted-foreground">Login name (optional)</span>
+                <Input
+                  value={username}
+                  oninput={(e) => (username = e.currentTarget.value)}
+                  placeholder={email || 'you@example.com'}
+                  autocomplete="off"
+                  class="h-8 text-xs"
+                />
+              </label>
+            </div>
+          {/if}
+        </div>
+
+        {#if selected?.notes}
+          <p class="rounded-lg bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground">
+            {selected.notes}
+          </p>
+        {/if}
       </div>
+    {:else}
+      <div class="mt-4 space-y-3">
+        <dl class="divide-y divide-border/50 rounded-lg bg-muted/30 px-3">
+          <div class="flex items-center gap-3 py-2.5">
+            <dt class="w-24 shrink-0 text-xs text-muted-foreground">Provider</dt>
+            <dd class="flex min-w-0 flex-1 items-center gap-2">
+              {#if selected}
+                <span class="flex size-6 shrink-0 items-center justify-center rounded bg-background">
+                  <ProviderLogo id={selected.id} label={selected.label} size={14} />
+                </span>
+                <span class="truncate text-[13px] font-medium">{selected.label}</span>
+                {#if selected.experimental}
+                  <Badge variant="accent">unofficial</Badge>
+                {/if}
+              {/if}
+            </dd>
+          </div>
+          <div class="flex items-center gap-3 py-2.5">
+            <dt class="w-24 shrink-0 text-xs text-muted-foreground">Address</dt>
+            <dd class="min-w-0 flex-1 truncate text-[13px] font-medium">{email || '—'}</dd>
+          </div>
+          <div class="flex items-center gap-3 py-2.5">
+            <dt class="w-24 shrink-0 text-xs text-muted-foreground">Display name</dt>
+            <dd class="min-w-0 flex-1 truncate text-[13px]">{displayName || '—'}</dd>
+          </div>
+          <div class="flex items-center gap-3 py-2.5">
+            <dt class="w-24 shrink-0 text-xs text-muted-foreground">IMAP</dt>
+            <dd class="min-w-0 flex-1 truncate font-mono text-[11px]">
+              {imapHost || '—'}{imapPort ? `:${imapPort}` : ''}
+            </dd>
+          </div>
+          <div class="flex items-center gap-3 py-2.5">
+            <dt class="w-24 shrink-0 text-xs text-muted-foreground">SMTP</dt>
+            <dd class="min-w-0 flex-1 truncate font-mono text-[11px]">
+              {smtpHost || '—'}{smtpPort ? `:${smtpPort}` : ''}
+            </dd>
+          </div>
+          <div class="flex items-center gap-3 py-2.5">
+            <dt class="w-24 shrink-0 text-xs text-muted-foreground">Credentials</dt>
+            <dd class="min-w-0 flex-1 text-[13px]">
+              {password ? 'Stored in the OS keyring' : 'No password yet — set one later in Settings'}
+            </dd>
+          </div>
+        </dl>
 
-      {#if selected?.notes}
-        <p class="rounded-lg bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground">
-          {selected.notes}
-        </p>
+        {#if selected && !imapHost}
+          <p class="rounded-lg bg-primary/10 px-3 py-2 text-xs leading-relaxed text-primary">
+            No IMAP host yet: add one in the server settings step, otherwise syncing cannot start.
+          </p>
+        {/if}
+      </div>
+    {/if}
+
+    {#if error}
+      <p class="mt-3 text-xs text-destructive" role="alert">{error}</p>
+    {/if}
+
+    <div class="mt-4 flex items-center gap-2">
+      {#if step > 1}
+        <Button variant="ghost" size="sm" onclick={() => (step = (step - 1) as 1 | 2 | 3)}>
+          Back
+        </Button>
       {/if}
-
-      {#if error}
-        <p class="text-xs text-destructive" role="alert">{error}</p>
-      {/if}
-
-      <div class="flex justify-end gap-2 pt-1">
-        <Button variant="outline" onclick={onclose}>Cancel</Button>
-        <Button type="submit" disabled={saving || !email.trim()}>
+      <span class="ml-auto text-[11px] text-muted-foreground">Step {step} of 3</span>
+      {#if step === 1}
+        <Button size="sm" onclick={onclose} variant="outline">Cancel</Button>
+      {:else if step === 2}
+        <Button size="sm" onclick={() => (step = 3)} disabled={!emailValid}>Next</Button>
+      {:else}
+        <Button size="sm" onclick={() => void submit()} disabled={saving || !emailValid}>
           {saving ? 'Saving…' : 'Save account'}
         </Button>
-      </div>
-    </form>
+      {/if}
+    </div>
   </div>
 </div>

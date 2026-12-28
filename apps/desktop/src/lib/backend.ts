@@ -41,7 +41,22 @@ export interface SyncEvent {
   error: string | null;
 }
 
+export interface SendInput {
+  accountId: number;
+  draftId: number | null;
+  to: string[];
+  cc: string[];
+  subject: string;
+  body: string;
+}
+
+export interface SendResultEvent {
+  draftId: number | null;
+  error: string | null;
+}
+
 const SYNC_EVENT = 'trpn://sync';
+const SEND_EVENT = 'trpn://send';
 
 export interface Backend {
   appInfo(): Promise<AppInfo>;
@@ -54,6 +69,8 @@ export interface Backend {
   accountPasswordState(accountId: number): Promise<boolean>;
   /** Fetch mail on a worker thread; progress arrives through `onSyncEvent`. */
   startSync(accountId: number | null): Promise<number[]>;
+  /** Send a message on a worker thread; the outcome arrives through `onSendEvent`. */
+  startSend(input: SendInput): Promise<void>;
   listFolders(accountId: number): Promise<Folder[]>;
   /** Folders from every account collapsed by role. */
   unifiedFolders(): Promise<Folder[]>;
@@ -96,6 +113,7 @@ const tauriBackend: Backend = {
   clearAccountPassword: (accountId) => invoke<void>('clear_account_password', { accountId }),
   accountPasswordState: (accountId) => invoke<boolean>('account_password_state', { accountId }),
   startSync: (accountId) => invoke<number[]>('start_sync', { accountId }),
+  startSend: (input) => invoke<void>('start_send', { input }),
   listFolders: (accountId) => invoke<Folder[]>('list_folders', { accountId }),
   unifiedFolders: () => invoke<Folder[]>('unified_folders'),
   listMessages: (folderId, sort) => invoke<MessageSummary[]>('list_messages', { folderId, sort }),
@@ -121,4 +139,12 @@ export const backend: Backend = isTauri ? tauriBackend : createBrowserBackend();
 export async function onSyncEvent(handler: (event: SyncEvent) => void): Promise<() => void> {
   if (!isTauri) return () => {};
   return listen<SyncEvent>(SYNC_EVENT, (event) => handler(event.payload));
+}
+
+/** Subscribe to send results. Resolves to an unsubscribe function; a no-op outside Tauri. */
+export async function onSendEvent(
+  handler: (event: SendResultEvent) => void
+): Promise<() => void> {
+  if (!isTauri) return () => {};
+  return listen<SendResultEvent>(SEND_EVENT, (event) => handler(event.payload));
 }

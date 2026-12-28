@@ -243,9 +243,100 @@ pub fn sync_account(
     Ok(report)
 }
 
+/// Everything needed to hand one message to SMTP.
+pub struct OutgoingMessage<'a> {
+    pub from_name: &'a str,
+    pub to: &'a [String],
+    pub cc: &'a [String],
+    pub subject: &'a str,
+    pub body: &'a str,
+}
+
+fn parse_mailbox(name: &str, address: &str) -> Result<lettre::message::Mailbox, MailError> {
+    let parsed = address
+        .parse()
+        .map_err(|err| MailError::Config(format!("invalid address {address}: {err}")))?;
+    let name = name.trim();
+    let name = if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    };
+    Ok(lettre::message::Mailbox::new(name, parsed))
+}
+
+/// Send one message over SMTP submission, using implicit TLS on 465 and STARTTLS elsewhere.
+pub fn send_message(
+    account: &Account,
+    password: &str,
+    message: &OutgoingMessage<'_>,
+) -> Result<(), MailError> {
+    use lettre::transport::smtp::authentication::Credentials;
+    use lettre::transport::smtp::client::{Tls, TlsParameters};
+    use lettre::transport::smtp::SmtpTransport;
+    use lettre::{Message, Transport};
+
+    let host = account
+        .smtp_host
+        .clone()
+        .ok_or_else(|| MailError::Config("no SMTP host for this account".to_string()))?;
+    let port = account.smtp_port.unwrap_or(465).clamp(1, u16::MAX as i64) as u16;
+    let login = account
+        .username
+        .clone()
+        .unwrap_or_else(|| account.email.clone());
+
+    let from = parse_mailbox(&account.display_name, &account.email)?;
+    let mut builder = Message::builder()
+        .from(from)
+        .subject(message.subject.to_string());
+    let mut recipients = 0;
+    for address in message.to {
+        builder = builder.to(parse_mailbox("", address)?);
+        recipients += 1;
+    }
+    for address in message.cc {
+        builder = builder.cc(parse_mailbox("", address)?);
+        recipients += 1;
+    }
+    if recipients == 0 {
+        return Err(MailError::Config("add at least one recipient".to_string()));
+    }
+    let email = builder
+        .body(message.body.to_string())
+        .map_err(|err| MailError::Config(err.to_string()))?;
+
+    let tls_parameters =
+        TlsParameters::new(host.clone()).map_err(|err| MailError::Config(err.to_string()))?;
+    let tls = if port == 465 {
+        Tls::Wrapper(tls_parameters)
+    } else {
+        Tls::Required(tls_parameters)
+    };
+    let mailer = SmtpTransport::builder_dangerous(host)
+        .port(port)
+        .tls(tls)
+        .credentials(Credentials::new(login, password.to_string()))
+        .build();
+    mailer
+        .send(&email)
+        .map_err(|err| MailError::Config(err.to_string()))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_parse_and_reject_nonsense() {
+        let good = parse_mailbox("Aria Chen", "aria@example.com").expect("mailbox");
+        assert_eq!(good.email.to_string(), "aria@example.com");
+        assert!(good.name.is_some());
+        let bare = parse_mailbox("  ", "nadia@example.com").expect("mailbox");
+        assert!(bare.name.is_none());
+        assert!(parse_mailbox("", "not-an-address").is_err());
+    }
 
     #[test]
     fn mailbox_names_map_onto_roles() {

@@ -5,8 +5,14 @@ edition.workspace = true
 
 [dependencies]
 imap = "2"
+lettre = { version = "0.11", default-features = false, features = [
+    "builder",
+    "smtp-transport",
+    "native-tls",
+] }
 mail-parser = "0.9"
 native-tls = "0.2"
+serde = { workspace = true }
 thiserror = { workspace = true }
 trpn-core = { workspace = true }
 trpn-store = { workspace = true }

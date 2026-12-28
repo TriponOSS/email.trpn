@@ -11,6 +11,7 @@ use trpn_store::Store;
 const KEYRING_SERVICE: &str = "mail.trpn.desktop";
 
 const SYNC_EVENT: &str = "trpn://sync";
+const SEND_EVENT: &str = "trpn://send";
 
 struct AppState {
     store: Arc<Mutex<Store>>,
@@ -21,6 +22,24 @@ struct AppState {
 struct SyncEvent {
     account_id: i64,
     report: Option<trpn_transport::SyncReport>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendInput {
+    account_id: i64,
+    draft_id: Option<i64>,
+    to: Vec<String>,
+    cc: Vec<String>,
+    subject: String,
+    body: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SendEvent {
+    draft_id: Option<i64>,
     error: Option<String>,
 }
 
@@ -306,6 +325,58 @@ fn start_sync(
     Ok(queued)
 }
 
+/// Hand one message to SMTP on a worker thread, then keep a copy in the Sent folder.
+#[tauri::command]
+fn start_send(input: SendInput, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let account = {
+        let store = state.store.lock().map_err(err)?;
+        store
+            .account(input.account_id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown account {}", input.account_id))?
+    };
+    let store = Arc::clone(&state.store);
+
+    std::thread::spawn(move || {
+        let outcome = (|| -> Result<(), String> {
+            let password = stored_password(account.id)?
+                .ok_or_else(|| format!("no password stored for {}", account.email))?;
+            let outgoing = trpn_transport::OutgoingMessage {
+                from_name: &account.display_name,
+                to: &input.to,
+                cc: &input.cc,
+                subject: &input.subject,
+                body: &input.body,
+            };
+            trpn_transport::send_message(&account, &password, &outgoing).map_err(err)?;
+
+            let store = store.lock().map_err(err)?;
+            let copy = store
+                .save_draft(&DraftInput {
+                    id: input.draft_id,
+                    account_id: account.id,
+                    to: input.to.clone(),
+                    cc: input.cc.clone(),
+                    subject: input.subject.clone(),
+                    body: input.body.clone(),
+                })
+                .map_err(err)?;
+            store
+                .move_message(copy.id, &FolderRole::Sent)
+                .map_err(err)?;
+            Ok(())
+        })();
+
+        let payload = SendEvent {
+            draft_id: input.draft_id,
+            error: outcome.err(),
+        };
+        let _ = app.emit(SEND_EVENT, payload);
+    });
+
+    Ok(())
+}
+
 #[tauri::command]
 fn delete_account(id: i64, state: State<'_, AppState>) -> Result<(), String> {
     let store = state.store.lock().map_err(err)?;
@@ -364,6 +435,7 @@ pub fn run() {
             clear_account_password,
             account_password_state,
             start_sync,
+            start_send,
             list_folders,
             list_messages,
             unified_folders,

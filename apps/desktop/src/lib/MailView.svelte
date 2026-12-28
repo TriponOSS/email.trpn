@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { backend, onSyncEvent } from './backend';
+  import { backend, onSendEvent, onSyncEvent } from './backend';
   import type {
     Account,
     Folder,
@@ -81,6 +81,7 @@
     subject: string;
     body: string;
     saving: boolean;
+    sending: boolean;
     error: string | null;
     minimized: boolean;
   }>({
@@ -92,6 +93,7 @@
     subject: '',
     body: '',
     saving: false,
+    sending: false,
     error: null,
     minimized: false
   });
@@ -137,6 +139,7 @@
       subject: prefill.subject,
       body: prefill.body,
       saving: false,
+      sending: false,
       error: null,
       minimized: false
     };
@@ -206,6 +209,29 @@
       .split(/[,;\n]/)
       .map((part) => part.trim())
       .filter(Boolean);
+  }
+
+  async function sendNow() {
+    const accountId = composer.accountId ?? defaultAccountId;
+    if (accountId === null) {
+      composer.error = 'Add an account first.';
+      return;
+    }
+    composer.sending = true;
+    composer.error = null;
+    try {
+      await backend.startSend({
+        accountId,
+        draftId: composer.id,
+        to: addressList(composer.to),
+        cc: addressList(composer.cc),
+        subject: composer.subject.trim(),
+        body: composer.body
+      });
+    } catch (err) {
+      composer.sending = false;
+      composer.error = errorText(err);
+    }
   }
 
   async function reloadStream() {
@@ -369,6 +395,22 @@
 
   $effect(() => {
     let unlisten: (() => void) | undefined;
+    let unlistenSend: (() => void) | undefined;
+    void onSendEvent((event) => {
+      composer.sending = false;
+      if (event.error) {
+        composer.error = event.error;
+        return;
+      }
+      composer.open = false;
+      syncError = false;
+      syncStatus = 'Message sent.';
+      loadedKey = '';
+      void loadStream(scope, activeFolderId, sort);
+      void refreshFolders();
+    }).then((off) => {
+      unlistenSend = off;
+    });
     void onSyncEvent((event) => {
       syncing = false;
       if (event.error) {
@@ -389,6 +431,7 @@
     });
     return () => {
       unlisten?.();
+      unlistenSend?.();
     };
   });
 
@@ -1083,8 +1126,20 @@
         <Button variant="ghost" size="sm" onclick={() => void discardDraft()}>
           {composer.id === null ? 'Cancel' : 'Discard'}
         </Button>
-        <Button size="sm" onclick={() => void saveDraft()} disabled={composer.saving}>
+        <Button
+          variant="outline"
+          size="sm"
+          onclick={() => void saveDraft()}
+          disabled={composer.saving || composer.sending}
+        >
           {composer.saving ? 'Saving…' : 'Save draft'}
+        </Button>
+        <Button
+          size="sm"
+          onclick={() => void sendNow()}
+          disabled={composer.sending || !composer.to.trim()}
+        >
+          {composer.sending ? 'Sending…' : 'Send'}
         </Button>
       </div>
       {/if}
