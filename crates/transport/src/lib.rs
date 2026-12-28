@@ -59,8 +59,23 @@ pub struct ParsedMessage {
     pub cc: Vec<String>,
     pub date: i64,
     pub body_text: String,
+    /// Raw HTML part as received; sanitise before it leaves the process.
+    pub body_html: Option<String>,
     pub is_read: bool,
     pub is_starred: bool,
+}
+
+/// Strip scripts, frames, form controls, and remote images from a mail HTML part.
+pub fn sanitize_html(html: &str) -> String {
+    ammonia::Builder::default()
+        .rm_tags([
+            "img", "picture", "source", "iframe", "frame", "form", "input", "button", "select",
+            "textarea", "svg", "math", "video", "audio", "object", "embed",
+        ])
+        .clean_content_tags(["script", "style"])
+        .link_rel(Some("noopener noreferrer"))
+        .clean(html)
+        .to_string()
 }
 
 fn address_list(addresses: Option<&mail_parser::Address<'_>>) -> Vec<String> {
@@ -86,6 +101,7 @@ pub fn parse_message(raw: &[u8], flags: &[String]) -> Option<ParsedMessage> {
         .body_text(0)
         .map(|body| body.to_string())
         .unwrap_or_default();
+    let body_html = parsed.body_html(0).map(|body| body.to_string());
     let date = parsed
         .date()
         .map(|date| date.to_timestamp())
@@ -102,6 +118,7 @@ pub fn parse_message(raw: &[u8], flags: &[String]) -> Option<ParsedMessage> {
         cc: address_list(parsed.cc()),
         date,
         body_text,
+        body_html,
         is_read: read,
         is_starred: starred,
     })
@@ -221,6 +238,7 @@ pub fn sync_account(
             };
             let to_refs: Vec<&str> = parsed.to.iter().map(String::as_str).collect();
             let snippet = snippet_of(&parsed.body_text);
+            let cleaned_html = parsed.body_html.as_deref().map(sanitize_html);
             store.insert_message(&NewMessage {
                 account_id: account.id,
                 folder_id: folder.id,
@@ -232,7 +250,7 @@ pub fn sync_account(
                 subject: &parsed.subject,
                 snippet: &snippet,
                 body_text: Some(&parsed.body_text),
-                body_html: None,
+                body_html: cleaned_html.as_deref(),
                 date: parsed.date,
                 is_read: parsed.is_read,
                 is_starred: parsed.is_starred,
@@ -391,6 +409,48 @@ pub fn send_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn html_parts_are_sanitised() {
+        let dirty = r#"<div><b>Invoice</b><script>steal()</script>
+<img src="https://tracker.example/pixel.gif">
+<a href="https://example.com/invoice">open</a>
+<form action="/x"><input name="q"></form></div>"#;
+        let clean = sanitize_html(dirty);
+        assert!(clean.contains("<b>Invoice</b>"));
+        assert!(clean.contains("https://example.com/invoice"));
+        assert!(!clean.contains("<script"));
+        assert!(!clean.contains("steal()"));
+        assert!(!clean.contains("<img"));
+        assert!(!clean.contains("tracker.example"));
+        assert!(!clean.contains("<form"));
+        assert!(!clean.contains("<input"));
+    }
+
+    #[test]
+    fn html_message_keeps_both_parts() {
+        let raw = b"From: Aria <aria@example.com>\r\n\
+To: mara@example.com\r\n\
+Subject: Rich text\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/alternative; boundary=\"b1\"\r\n\
+\r\n\
+--b1\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+\r\n\
+Plain fallback.\r\n\
+--b1\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+\r\n\
+<p>Hello <b>Mara</b><script>x()</script></p>\r\n\
+--b1--\r\n";
+        let parsed = parse_message(raw, &[]).expect("parsed");
+        assert!(parsed.body_text.contains("Plain fallback"));
+        let html = parsed.body_html.expect("html part");
+        let clean = sanitize_html(&html);
+        assert!(clean.contains("<b>Mara</b>"));
+        assert!(!clean.contains("<script"));
+    }
 
     #[test]
     fn addresses_parse_and_reject_nonsense() {

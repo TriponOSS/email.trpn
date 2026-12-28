@@ -1007,19 +1007,23 @@
             </div>
           {/if}
 
-          <div class="text-sm leading-relaxed text-foreground/90">
-            {#if paragraphs.length > 0}
+          {#if selected.bodyHtml}
+            <!-- Sanitised in the Rust transport layer: no scripts, frames, forms, or remote images. -->
+            <div class="mail-html text-sm leading-relaxed text-foreground/90">
+              {@html selected.bodyHtml}
+            </div>
+            <p class="mt-3 text-[11px] text-muted-foreground">
+              Rich text rendered from the HTML part · scripts, forms, and remote images removed.
+            </p>
+          {:else if paragraphs.length > 0}
+            <div class="text-sm leading-relaxed text-foreground/90">
               {#each paragraphs as paragraph}
                 <p class="mb-3 whitespace-pre-wrap last:mb-0">{paragraph}</p>
               {/each}
-            {:else if selected.bodyHtml}
-              <p class="text-xs leading-relaxed text-muted-foreground">
-                This message has an HTML part only. Rich rendering unlocks once the sanitizer lands.
-              </p>
-            {:else}
-              <p class="text-xs text-muted-foreground">This message is empty.</p>
-            {/if}
-          </div>
+            </div>
+          {:else}
+            <p class="text-xs text-muted-foreground">This message is empty.</p>
+          {/if}
         </div>
       {:else}
       <div class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">

@@ -112,7 +112,8 @@ build artifacts (`.deb`, binary) from the workflow run. The Rust job runs `cargo
 - Account passwords live in the OS keyring (Secret Service, Keychain, Credential Manager), never in
   the database or the repository.
 - No telemetry, no analytics, no crash reporting, no cloud sync.
-- Mail HTML is rendered only after sanitisation lands; until then the reader shows plain text.
+- Mail HTML is sanitised in Rust before it reaches the UI: scripts, frames, form controls, and
+  remote images (tracking pixels) are stripped, links are marked `noopener noreferrer`.
 - The app never asks for wallet keys, seed phrases, or signing material — that feature is not
   part of trpn.mail.
 

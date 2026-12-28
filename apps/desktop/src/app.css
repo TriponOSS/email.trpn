@@ -147,6 +147,91 @@
   background-color: color-mix(in oklab, var(--muted-foreground) 70%, transparent);
 }
 
+/* Sanitised mail HTML: restore the basics that Tailwind's preflight resets. */
+.mail-html {
+  overflow-wrap: anywhere;
+}
+
+.mail-html p,
+.mail-html div {
+  margin-block: 0.6em;
+}
+
+.mail-html p:first-child,
+.mail-html div:first-child {
+  margin-block-start: 0;
+}
+
+.mail-html a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.mail-html ul,
+.mail-html ol {
+  margin-block: 0.6em;
+  padding-inline-start: 1.25rem;
+}
+
+.mail-html ul {
+  list-style: disc;
+}
+
+.mail-html ol {
+  list-style: decimal;
+}
+
+.mail-html li {
+  margin-block: 0.2em;
+}
+
+.mail-html blockquote {
+  margin-block: 0.6em;
+  padding-inline-start: 0.75rem;
+  border-inline-start: 2px solid var(--border);
+  color: var(--muted-foreground);
+}
+
+.mail-html h1,
+.mail-html h2,
+.mail-html h3 {
+  font-family: var(--font-display, inherit);
+  font-weight: 600;
+  margin-block: 0.8em 0.4em;
+}
+
+.mail-html table {
+  border-collapse: collapse;
+  margin-block: 0.6em;
+  width: 100%;
+}
+
+.mail-html th,
+.mail-html td {
+  border: 1px solid var(--border);
+  padding: 0.35rem 0.5rem;
+  text-align: left;
+}
+
+.mail-html code,
+.mail-html pre {
+  font-family: var(--font-mono, ui-monospace);
+  font-size: 0.85em;
+}
+
+.mail-html pre {
+  overflow-x: auto;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-md, 0.375rem);
+  background-color: color-mix(in oklab, var(--muted) 60%, transparent);
+}
+
+.mail-html hr {
+  border-color: var(--border);
+  margin-block: 0.9em;
+}
+
 /* Mail view: message list beside the reader, collapsing to one pane when narrow. */
 .mail-grid {
   display: grid;
