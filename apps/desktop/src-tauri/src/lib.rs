@@ -20,7 +20,7 @@ struct AppState {
 #[serde(rename_all = "camelCase")]
 struct SyncEvent {
     account_id: i64,
-    report: Option<trpn_mail::SyncReport>,
+    report: Option<trpn_transport::SyncReport>,
     error: Option<String>,
 }
 
@@ -284,11 +284,11 @@ fn start_sync(
         let store = Arc::clone(&state.store);
         let app = app.clone();
         std::thread::spawn(move || {
-            let outcome = (|| -> Result<trpn_mail::SyncReport, String> {
+            let outcome = (|| -> Result<trpn_transport::SyncReport, String> {
                 let password = stored_password(account.id)?
                     .ok_or_else(|| format!("no password stored for {}", account.email))?;
                 let store = store.lock().map_err(err)?;
-                trpn_mail::sync_account(&store, &account, &password).map_err(err)
+                trpn_transport::sync_account(&store, &account, &password).map_err(err)
             })();
             let payload = match outcome {
                 Ok(report) => SyncEvent {

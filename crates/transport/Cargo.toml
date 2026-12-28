@@ -1,5 +1,5 @@
 [package]
-name = "trpn-mail"
+name = "trpn-transport"
 version.workspace = true
 edition.workspace = true
 

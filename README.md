@@ -53,7 +53,7 @@ quiet: no telemetry, no cloud account, no background uploads.
 ```
 crates/core        domain types + provider catalogue (unit-tested)
 crates/store       SQLite schema, queries, FTS5 search (unit-tested)
-crates/mail        IMAP sync engine, MIME parsing, folder-role mapping (unit-tested)
+crates/transport    IMAP sync engine, MIME parsing, folder-role mapping (unit-tested)
 apps/desktop/
   src-tauri        Tauri shell, IPC commands, keyring-backed credentials, sync worker
   src              Svelte 5 + TypeScript UI, provider logos, browser preview backend
