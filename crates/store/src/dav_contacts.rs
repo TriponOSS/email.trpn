@@ -57,7 +57,10 @@ impl Store {
     }
 
     /// The address book connected for an account, when it has one.
-    pub fn address_book_source(&self, account_id: i64) -> Result<Option<AddressBookSource>, StoreError> {
+    pub fn address_book_source(
+        &self,
+        account_id: i64,
+    ) -> Result<Option<AddressBookSource>, StoreError> {
         Ok(self
             .address_book_sources()?
             .into_iter()
@@ -123,7 +126,12 @@ impl Store {
     }
 
     /// Remember where a server stores a contact, so later writes can address it.
-    pub fn set_contact_href(&self, id: i64, href: &str, etag: Option<&str>) -> Result<(), StoreError> {
+    pub fn set_contact_href(
+        &self,
+        id: i64,
+        href: &str,
+        etag: Option<&str>,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE contacts SET dav_href = ?1, dav_etag = COALESCE(?2, dav_etag) WHERE id = ?3",
             params![href, etag, id],
@@ -132,7 +140,12 @@ impl Store {
     }
 
     /// Link a contact to the CardDAV account that now owns it, keeping its UID stable.
-    pub fn set_contact_account(&self, id: i64, account_id: i64, uid: &str) -> Result<(), StoreError> {
+    pub fn set_contact_account(
+        &self,
+        id: i64,
+        account_id: i64,
+        uid: &str,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE contacts SET account_id = ?1, uid = ?2 WHERE id = ?3",
             params![account_id, uid, id],

@@ -1845,7 +1845,13 @@ mod tests {
     fn carddav_contacts_upsert_on_href_and_uid() {
         let store = Store::open_in_memory().unwrap();
         let account = store
-            .add_account("mara@example.com", "Mara", "custom", &AccountKind::Imap, None)
+            .add_account(
+                "mara@example.com",
+                "Mara",
+                "custom",
+                &AccountKind::Imap,
+                None,
+            )
             .unwrap();
         let input = ContactInput {
             uid: Some("solveig@example.com".to_string()),
@@ -1909,7 +1915,13 @@ mod tests {
     fn carddav_contacts_reject_a_malformed_address() {
         let store = Store::open_in_memory().unwrap();
         let account = store
-            .add_account("mara@example.com", "Mara", "custom", &AccountKind::Imap, None)
+            .add_account(
+                "mara@example.com",
+                "Mara",
+                "custom",
+                &AccountKind::Imap,
+                None,
+            )
             .unwrap();
         let outcome = store.upsert_dav_contact(
             account.id,
@@ -1925,7 +1937,13 @@ mod tests {
     fn carddav_address_books_upsert_on_url() {
         let store = Store::open_in_memory().unwrap();
         let account = store
-            .add_account("mara@example.com", "Mara", "custom", &AccountKind::Imap, None)
+            .add_account(
+                "mara@example.com",
+                "Mara",
+                "custom",
+                &AccountKind::Imap,
+                None,
+            )
             .unwrap();
         let book = store
             .add_address_book(

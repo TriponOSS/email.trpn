@@ -51,7 +51,13 @@ fn split_property(line: &str) -> Option<(String, String)> {
     }
     let separator = separator?;
     let (head, tail) = line.split_at(separator);
-    let name = head.split(';').next()?.rsplit('.').next()?.trim().to_uppercase();
+    let name = head
+        .split(';')
+        .next()?
+        .rsplit('.')
+        .next()?
+        .trim()
+        .to_uppercase();
     if name.is_empty() {
         return None;
     }
@@ -61,8 +67,12 @@ fn split_property(line: &str) -> Option<(String, String)> {
 /// Display name from an `N` value (`Family;Given;Middle;Prefix;Suffix`).
 fn structured_name(value: &str) -> String {
     let mut parts = value.split(';');
-    let family = unescape_text(parts.next().unwrap_or_default()).trim().to_string();
-    let given = unescape_text(parts.next().unwrap_or_default()).trim().to_string();
+    let family = unescape_text(parts.next().unwrap_or_default())
+        .trim()
+        .to_string();
+    let given = unescape_text(parts.next().unwrap_or_default())
+        .trim()
+        .to_string();
     match (given.is_empty(), family.is_empty()) {
         (false, false) => format!("{given} {family}"),
         (false, true) => given,
@@ -253,8 +263,9 @@ mod tests {
     fn built_cards_round_trip() {
         let card = VCard {
             uid: "trpn-42@trpn.mail".to_string(),
-            name: "Berg, Solveig; a name long enough that the writer has to fold it across two lines"
-                .to_string(),
+            name:
+                "Berg, Solveig; a name long enough that the writer has to fold it across two lines"
+                    .to_string(),
             email: "solveig@example.com".to_string(),
             organization: Some("Nordlys Studio, Bergen".to_string()),
             notes: Some("Line one\nLine two".to_string()),

@@ -1097,12 +1097,7 @@ enum CalendarWrite {
 }
 
 /// Upload or remove one event on its CalDAV collection, off the UI thread.
-fn spawn_calendar_write(
-    state: &AppState,
-    app: &AppHandle,
-    calendar_id: i64,
-    write: CalendarWrite,
-) {
+fn spawn_calendar_write(state: &AppState, app: &AppHandle, calendar_id: i64, write: CalendarWrite) {
     let store = Arc::clone(&state.store);
     let app = app.clone();
     std::thread::spawn(move || {
@@ -1396,7 +1391,10 @@ fn import_invite(
 // ---- carddav contacts ----
 
 /// Account, address book URL and login for one CardDAV connection.
-fn contacts_connection(store: &Store, account_id: i64) -> Result<(Account, String, String), String> {
+fn contacts_connection(
+    store: &Store,
+    account_id: i64,
+) -> Result<(Account, String, String), String> {
     let account = store
         .account(account_id)
         .map_err(err)?
@@ -1441,12 +1439,7 @@ enum ContactWrite {
 }
 
 /// Upload or remove one contact on its CardDAV address book, off the UI thread.
-fn spawn_contacts_write(
-    state: &AppState,
-    app: &AppHandle,
-    account_id: i64,
-    write: ContactWrite,
-) {
+fn spawn_contacts_write(state: &AppState, app: &AppHandle, account_id: i64, write: ContactWrite) {
     let store = Arc::clone(&state.store);
     let app = app.clone();
     std::thread::spawn(move || {
@@ -1469,12 +1462,7 @@ fn spawn_contacts_write(
                 ContactWrite::Push(contact_id) => {
                     let store = background_store(&store)?;
                     trpn_transport::push_contact(
-                        &store,
-                        &book.url,
-                        account_id,
-                        &username,
-                        &password,
-                        contact_id,
+                        &store, &book.url, account_id, &username, &password, contact_id,
                     )
                     .map_err(err)
                 }
@@ -1788,7 +1776,12 @@ fn save_contact(
         (saved, account_id)
     };
     if let Some(account_id) = account_id {
-        spawn_contacts_write(state.inner(), &app, account_id, ContactWrite::Push(saved.id));
+        spawn_contacts_write(
+            state.inner(),
+            &app,
+            account_id,
+            ContactWrite::Push(saved.id),
+        );
     }
     Ok(saved)
 }
@@ -2190,8 +2183,8 @@ fn import_mail(
             .add_folder(account_id, role_label(&role), &role)
             .map_err(err)?,
     };
-    let report = trpn_transport::import_messages(&store, &account, folder.id, content)
-        .map_err(err)?;
+    let report =
+        trpn_transport::import_messages(&store, &account, folder.id, content).map_err(err)?;
     Ok(report.imported)
 }
 

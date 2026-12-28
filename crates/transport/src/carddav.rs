@@ -73,7 +73,9 @@ fn request(
             status,
             response.into_string().unwrap_or_else(|_| String::new()),
         )),
-        Err(error) => Err(MailError::Config(format!("carddav request failed: {error}"))),
+        Err(error) => Err(MailError::Config(format!(
+            "carddav request failed: {error}"
+        ))),
     }
 }
 
