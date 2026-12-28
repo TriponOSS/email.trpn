@@ -27,7 +27,6 @@
     StickyNote,
     Sun,
     Trash2,
-    Wallet,
     X
   } from 'lucide-svelte';
 
@@ -67,8 +66,7 @@
     spam: ShieldAlert,
     star: Star,
     sun: Sun,
-    trash: Trash2,
-    wallet: Wallet
+    trash: Trash2
   } as const;
 
   const Comp = $derived(icons[name as keyof typeof icons] ?? Mail);

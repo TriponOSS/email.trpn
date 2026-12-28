@@ -237,8 +237,16 @@ mod tests {
         for preset in provider_presets() {
             let is_standard = !matches!(preset.kind, AccountKind::ProtonApi);
             if is_standard && preset.id != "custom" {
-                assert!(preset.imap_host.is_some() && preset.imap_port.is_some(), "{}", preset.id);
-                assert!(preset.smtp_host.is_some() && preset.smtp_port.is_some(), "{}", preset.id);
+                assert!(
+                    preset.imap_host.is_some() && preset.imap_port.is_some(),
+                    "{}",
+                    preset.id
+                );
+                assert!(
+                    preset.smtp_host.is_some() && preset.smtp_port.is_some(),
+                    "{}",
+                    preset.id
+                );
             }
         }
     }

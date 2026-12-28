@@ -1,4 +1,4 @@
-export type ViewId = 'mail' | 'calendar' | 'notes' | 'wallets' | 'settings';
+export type ViewId = 'mail' | 'calendar' | 'notes' | 'settings';
 
 /** Sort order for message streams. */
 export type MailSort = 'date' | 'sender' | 'account';
@@ -118,22 +118,6 @@ export interface CalendarEvent {
   endsAt: number;
   allDay: boolean;
   location: string | null;
-}
-
-/** Watch-only wallet entry: addresses and labels only, never keys or seed phrases. */
-export interface Wallet {
-  id: number;
-  chain: string;
-  address: string;
-  label: string;
-  notes: string;
-}
-
-export interface WalletInput {
-  chain: string;
-  address: string;
-  label: string;
-  notes: string;
 }
 
 export interface AppInfo {

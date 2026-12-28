@@ -2,6 +2,7 @@ export interface SideMenuItem {
   id: string;
   label: string;
   sub?: string;
+  icon?: string;
   badge?: number;
   active?: boolean;
   disabled?: boolean;

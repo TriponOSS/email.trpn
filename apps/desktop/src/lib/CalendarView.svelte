@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { backend } from './backend';
   import type { CalendarEvent, CalendarInfo } from './types';
-  import { sidemenu } from './sidemenu.svelte';
+  import { sidemenu, type SideMenu } from './sidemenu.svelte';
   import { cn } from './cn';
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
@@ -108,7 +108,7 @@
   }
 
   $effect(() => {
-    sidemenu.current = {
+    const menu: SideMenu = {
       title: selectedDateLabel || 'Agenda',
       sections: [
         {
@@ -135,8 +135,9 @@
       onselect: () => {},
       onfooter: goToday
     };
+    sidemenu.current = menu;
     return () => {
-      sidemenu.current = null;
+      if (sidemenu.current === menu) sidemenu.current = null;
     };
   });
 

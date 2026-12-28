@@ -12,8 +12,7 @@ import type {
   MessageSummary,
   Note,
   ProviderAuth,
-  ProviderPreset,
-  Wallet
+  ProviderPreset
 } from './types';
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -498,27 +497,9 @@ const events: CalendarEvent[] = [
   { id: 6, calendarId: 1, summary: 'Invoice deadline', startsAt: at(27, 11), endsAt: at(27, 12), allDay: false, location: null }
 ];
 
-const wallets: Wallet[] = [
-  {
-    id: 1,
-    chain: 'btc',
-    address: '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa',
-    label: 'Cold storage',
-    notes: 'Sample address — replace with your own watch-only entry.'
-  },
-  {
-    id: 2,
-    chain: 'eth',
-    address: '0x52908400098527886E0F7030069857D2E4169EE7',
-    label: 'Main',
-    notes: 'EIP-55 sample address.'
-  }
-];
-
 let nextAccountId = 100;
 let nextFolderId = 100;
 let nextNoteId = 100;
-let nextWalletId = 100;
 
 function toSummary(m: MockMessage): MessageSummary {
   return {
@@ -662,6 +643,26 @@ export function createMockBackend(): Backend {
       }
     },
 
+    async unifiedFolders() {
+      const order: FolderRole[] = ['inbox', 'archive', 'sent', 'drafts', 'spam', 'trash', 'custom'];
+      const out: Folder[] = [];
+      for (const role of order) {
+        const own = folders.filter((f) => f.role === role);
+        if (own.length === 0) continue;
+        const ids = new Set(own.map((f) => f.id));
+        const mine = messages.filter((m) => ids.has(m.folderId));
+        out.push({
+          id: -(out.length + 1),
+          accountId: 0,
+          name: role === 'custom' ? 'Other' : role.charAt(0).toUpperCase() + role.slice(1),
+          role,
+          unread: mine.filter((m) => !m.isRead).length,
+          total: mine.length
+        });
+      }
+      return out;
+    },
+
     async listMessages(folderId: number, sort: MailSort) {
       return sortSummaries(
         messages.filter((m) => m.folderId === folderId).map(toSummary),
@@ -669,10 +670,11 @@ export function createMockBackend(): Backend {
       );
     },
 
-    async unifiedMessages(accountId: number | null, sort: MailSort) {
+    async unifiedMessages(accountId: number | null, roles: FolderRole[] | null, sort: MailSort) {
+      const wanted = roles && roles.length > 0 ? roles : (['inbox', 'archive'] as FolderRole[]);
       const stream = messages.filter((m) => {
         const role = folderRole(m.folderId);
-        if (role !== 'inbox' && role !== 'archive') return false;
+        if (!role || !wanted.includes(role)) return false;
         return accountId === null || m.accountId === accountId;
       });
       return sortSummaries(stream.map(toSummary), sort).slice(0, 200);
@@ -740,32 +742,6 @@ export function createMockBackend(): Backend {
 
     async listEvents() {
       return [...events].sort((a, b) => a.startsAt - b.startsAt);
-    },
-
-    async listWallets() {
-      return [...wallets];
-    },
-
-    async addWallet(input) {
-      const chain = input.chain.trim().toLowerCase();
-      const address = input.address.trim();
-      if (wallets.some((w) => w.chain === chain && w.address === address)) {
-        throw new Error('This address is already saved for that chain.');
-      }
-      const created: Wallet = {
-        id: nextWalletId++,
-        chain,
-        address,
-        label: input.label.trim(),
-        notes: input.notes.trim()
-      };
-      wallets.push(created);
-      return { ...created };
-    },
-
-    async deleteWallet(id: number) {
-      const index = wallets.findIndex((w) => w.id === id);
-      if (index >= 0) wallets.splice(index, 1);
     }
   };
 }

@@ -20,12 +20,11 @@
     { id: 'mail', icon: 'mail', label: 'Mail', key: 'Ctrl+1' },
     { id: 'calendar', icon: 'calendar', label: 'Calendar', key: 'Ctrl+2' },
     { id: 'notes', icon: 'note', label: 'Notes', key: 'Ctrl+3' },
-    { id: 'wallets', icon: 'wallet', label: 'Wallets', key: 'Ctrl+4' },
-    { id: 'settings', icon: 'settings', label: 'Settings', key: 'Ctrl+5' }
+    { id: 'settings', icon: 'settings', label: 'Settings', key: 'Ctrl+4' }
   ];
 </script>
 
-<header class="flex h-12 shrink-0 items-center gap-2 rounded-lg bg-card/60 px-3 backdrop-blur-md">
+<header class="flex h-12 shrink-0 items-center gap-2 rounded-lg px-3">
   <nav class="flex min-w-0 items-center gap-0.5 overflow-x-auto" aria-label="Primary">
     {#each nav as item (item.id)}
       <button

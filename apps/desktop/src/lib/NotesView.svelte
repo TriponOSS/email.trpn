@@ -3,6 +3,7 @@
   import { backend } from './backend';
   import type { Note } from './types';
   import { formatTime } from './format';
+  import { sidemenu, type SideMenu } from './sidemenu.svelte';
   import { cn } from './cn';
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
@@ -111,6 +112,32 @@
     }
   }
 
+  $effect(() => {
+    const menu: SideMenu = {
+      title: notes.length === 0 ? 'Notes' : `${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`,
+      sections: [
+        {
+          items: notes.map((note) => ({
+            id: String(note.id),
+            label: note.title || 'Untitled',
+            sub: formatTime(note.updatedAt),
+            active: note.id === selectedId
+          }))
+        }
+      ],
+      footer: { label: 'New note' },
+      onselect: (id) => {
+        const note = notes.find((n) => String(n.id) === id);
+        if (note) openNote(note);
+      },
+      onfooter: newNote
+    };
+    sidemenu.current = menu;
+    return () => {
+      if (sidemenu.current === menu) sidemenu.current = null;
+    };
+  });
+
   function onCardKeydown(event: KeyboardEvent, note: Note) {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
@@ -179,7 +206,7 @@
         </div>
       </div>
 
-      <div class="min-h-0 flex-1 overflow-y-auto">
+      <div class="scroll-area min-h-0 flex-1">
         <div class="mx-auto flex h-full max-w-2xl flex-col px-5 py-5">
           <Input
             value={title}
@@ -237,7 +264,7 @@
         </div>
       </Card>
     {:else}
-      <div class="min-h-0 flex-1 overflow-y-auto pr-0.5">
+      <div class="scroll-area min-h-0 flex-1 pr-0.5">
         <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {#each notes as note (note.id)}
             <div

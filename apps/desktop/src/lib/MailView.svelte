@@ -2,7 +2,7 @@
   import { backend } from './backend';
   import type { Account, Folder, MailSort, MessageBody, MessageSummary } from './types';
   import { avatarTint, formatBytes, formatFullDate, formatTime, initials } from './format';
-  import { sidemenu, type SideMenuItem } from './sidemenu.svelte';
+  import { sidemenu, type SideMenu, type SideMenuItem } from './sidemenu.svelte';
   import { cn } from './cn';
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
@@ -75,9 +75,12 @@
     closeReader();
     try {
       if (scopeValue === 'all') {
-        folders = [];
-        foldersFor = null;
-        messages = await backend.unifiedMessages(null, order);
+        if (foldersFor !== 0) {
+          folders = await backend.unifiedFolders();
+          foldersFor = 0;
+        }
+        const role = folders.find((f) => f.id === folder)?.role ?? null;
+        messages = await backend.unifiedMessages(null, role ? [role] : null, order);
       } else {
         if (foldersFor !== scopeValue) {
           folders = await backend.listFolders(scopeValue);
@@ -85,7 +88,7 @@
         }
         messages =
           folder === null
-            ? await backend.unifiedMessages(scopeValue, order)
+            ? await backend.unifiedMessages(scopeValue, null, order)
             : await backend.listMessages(folder, order);
       }
     } catch (err) {
@@ -151,15 +154,15 @@
     ];
 
     const folderSection =
-      typeof scope === 'number' && folders.length > 0
+      folders.length > 0
         ? [
             {
               label: 'Folders',
               items: [
                 {
                   id: 'folder-all',
-                  label: 'All mail',
-                  sub: 'Inbox and archive',
+                  label: scope === 'all' ? 'Inbox + Archive' : 'All mail',
+                  sub: scope === 'all' ? 'Combined default' : 'Inbox and archive',
                   active: activeFolderId === null
                 },
                 ...folders.map((folder) => ({
@@ -173,7 +176,7 @@
           ]
         : [];
 
-    sidemenu.current = {
+    const menu: SideMenu = {
       title: streamTitle,
       sections: [{ label: 'Inboxes', items: inboxes }, ...folderSection],
       footer: { label: 'Add account' },
@@ -200,16 +203,20 @@
       },
       onfooter: onaddaccount
     };
+    sidemenu.current = menu;
     return () => {
-      sidemenu.current = null;
+      if (sidemenu.current === menu) sidemenu.current = null;
     };
   });
 
   async function refreshFolders() {
-    if (typeof scope === 'number') {
-      folders = await backend.listFolders(scope);
-      foldersFor = scope;
+    if (scope === 'all') {
+      folders = await backend.unifiedFolders();
+      foldersFor = 0;
+      return;
     }
+    folders = await backend.listFolders(scope);
+    foldersFor = scope;
   }
 
   async function selectMessage(summary: MessageSummary) {
@@ -335,7 +342,7 @@
       </select>
     </div>
 
-    <div class="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 pb-1.5" role="listbox" aria-label="Messages">
+    <div class="scroll-area min-h-0 flex-1 space-y-0.5 px-1.5 pb-1.5" role="listbox" aria-label="Messages">
       {#if loading}
         <p class="px-4 py-8 text-center text-xs text-muted-foreground">Loading…</p>
       {:else if error}
@@ -473,7 +480,7 @@
         </div>
       </div>
 
-      <div class="min-h-0 flex-1 overflow-y-auto">
+      <div class="scroll-area min-h-0 flex-1">
         <article class="mx-auto max-w-2xl px-5 py-5 sm:px-7">
           <h2 class="font-display text-xl leading-snug font-semibold tracking-tight text-balance">
             {selected.subject || '(no subject)'}

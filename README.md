@@ -1,14 +1,11 @@
 # trpn.mail
 
-Fast native desktop mail client (Tauri 2 + Rust core + Svelte 5), with calendar, notes, and a
-watch-only wallet address book. Not Electron: UI renders in the system WebView, backend is Rust +
-SQLite.
+Fast native desktop mail client (Tauri 2 + Rust core + Svelte 5), with calendar and notes.
+Not Electron: UI renders in the system WebView, backend is Rust + SQLite.
 
 ## Constraints
 
 - Rust is built **only in GitHub Actions** (`cargo` is not run on the owner's workstation).
-- Wallet storage is **watch-only**: chains, addresses, labels, notes. No seed phrases, private
-  keys, signing, or key encryption.
 
 ## Layout
 
@@ -34,7 +31,8 @@ artifacts.
 
 ## Status (M0)
 
-- UI shell: simple sidebar, rounded top bar, Mail / Calendar / Notes / Wallets views.
+- UI shell: main nav in the top bar, contextual sidebar lists, Mail / Calendar / Notes / Settings views.
+- Mail opens on the combined inbox and labels each message with the address it arrived on.
 - Mock backend in browser; real SQLite-backed IPC when built with Tauri.
 - Provider catalog + Add account dialog persist an account record locally.
 - Mail sync (IMAP/SMTP, OAuth2), Proton API adapter, CalDAV, and reminders are M1+.

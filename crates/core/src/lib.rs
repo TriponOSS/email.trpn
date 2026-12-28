@@ -185,26 +185,6 @@ pub struct CalendarEvent {
     pub location: Option<String>,
 }
 
-/// Watch-only wallet entry. Addresses and labels only, never secrets.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct Wallet {
-    pub id: i64,
-    pub chain: String,
-    pub address: String,
-    pub label: String,
-    pub notes: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct WalletInput {
-    pub chain: String,
-    pub address: String,
-    pub label: String,
-    pub notes: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppInfo {
@@ -218,9 +198,15 @@ mod tests {
 
     #[test]
     fn enums_roundtrip_through_db_strings() {
-        assert_eq!(AccountKind::from_db(AccountKind::ProtonApi.as_str()), AccountKind::ProtonApi);
+        assert_eq!(
+            AccountKind::from_db(AccountKind::ProtonApi.as_str()),
+            AccountKind::ProtonApi
+        );
         assert_eq!(AccountKind::from_db("unknown"), AccountKind::Imap);
-        assert_eq!(FolderRole::from_db(FolderRole::Drafts.as_str()), FolderRole::Drafts);
+        assert_eq!(
+            FolderRole::from_db(FolderRole::Drafts.as_str()),
+            FolderRole::Drafts
+        );
         assert_eq!(FolderRole::from_db("weird"), FolderRole::Custom);
     }
 

@@ -12,7 +12,7 @@
 
 <div
   class={cn(
-    'flex min-h-0 min-w-0 flex-col rounded-xl border border-border/50 bg-card text-card-foreground shadow-[0_12px_32px_-20px_rgba(0,0,0,0.7)]',
+    'flex min-h-0 min-w-0 flex-col rounded-xl bg-card text-card-foreground shadow-[0_14px_36px_-22px_rgba(0,0,0,0.8)]',
     className
   )}
 >

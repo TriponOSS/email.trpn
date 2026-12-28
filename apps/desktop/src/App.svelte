@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { fade, fly } from 'svelte/transition';
   import Sidebar from './lib/Sidebar.svelte';
   import Topbar from './lib/Topbar.svelte';
   import MailView from './lib/MailView.svelte';
   import CalendarView from './lib/CalendarView.svelte';
   import NotesView from './lib/NotesView.svelte';
-  import WalletsView from './lib/WalletsView.svelte';
   import SettingsView from './lib/SettingsView.svelte';
   import AddAccountDialog from './lib/AddAccountDialog.svelte';
   import { backend, demoMode } from './lib/backend';
@@ -18,6 +18,7 @@
   let activeAccountId = $state<number | null>(null);
   let providers = $state<ProviderPreset[]>([]);
   let showAddAccount = $state(false);
+  let instant = $state(false);
 
   async function refreshAccounts() {
     accounts = await backend.listAccounts();
@@ -50,6 +51,12 @@
     }
     applyTheme(stored === 'light' ? 'light' : 'dark');
 
+    try {
+      instant = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    } catch {
+      instant = false;
+    }
+
     void (async () => {
       try {
         appInfo = await backend.appInfo();
@@ -74,8 +81,7 @@
       '1': 'mail',
       '2': 'calendar',
       '3': 'notes',
-      '4': 'wallets',
-      '5': 'settings'
+      '4': 'settings'
     };
     const onKeydown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
@@ -102,31 +108,37 @@
       ontheme={() => applyTheme(theme === 'dark' ? 'light' : 'dark')}
     />
 
-    <main class="min-h-0 flex-1 overflow-hidden rounded-lg bg-secondary/30 p-2.5">
-      {#if view === 'mail'}
-        <MailView
-          {accounts}
-          {activeAccountId}
-          onaccountchange={switchAccount}
-          onaddaccount={() => (showAddAccount = true)}
-        />
-      {:else if view === 'calendar'}
-        <CalendarView />
-      {:else if view === 'notes'}
-        <NotesView />
-      {:else if view === 'wallets'}
-        <WalletsView />
-      {:else}
-        <SettingsView
-          {accounts}
-          {activeAccountId}
-          {theme}
-          ontheme={() => applyTheme(theme === 'dark' ? 'light' : 'dark')}
-          onaccountchange={switchAccount}
-          onaddaccount={() => (showAddAccount = true)}
-          onaccountschange={refreshAccounts}
-        />
-      {/if}
+    <main class="relative min-h-0 flex-1 overflow-hidden rounded-lg bg-secondary/30 p-2.5">
+      {#key view}
+        <div
+          class="h-full"
+          in:fly={{ y: 10, duration: instant ? 0 : 240 }}
+          out:fade={{ duration: instant ? 0 : 120 }}
+        >
+          {#if view === 'mail'}
+            <MailView
+              {accounts}
+              {activeAccountId}
+              onaccountchange={switchAccount}
+              onaddaccount={() => (showAddAccount = true)}
+            />
+          {:else if view === 'calendar'}
+            <CalendarView />
+          {:else if view === 'notes'}
+            <NotesView />
+          {:else}
+            <SettingsView
+              {accounts}
+              {activeAccountId}
+              {theme}
+              ontheme={() => applyTheme(theme === 'dark' ? 'light' : 'dark')}
+              onaccountchange={switchAccount}
+              onaddaccount={() => (showAddAccount = true)}
+              onaccountschange={refreshAccounts}
+            />
+          {/if}
+        </div>
+      {/key}
     </main>
   </div>
 </div>

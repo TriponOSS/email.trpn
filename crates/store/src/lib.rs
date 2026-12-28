@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 use trpn_core::{
     Account, AccountKind, AttachmentMeta, CalendarEvent, CalendarInfo, Folder, FolderRole,
-    MessageBody, MessageSummary, Note, NoteInput, Wallet, WalletInput,
+    MessageBody, MessageSummary, Note, NoteInput,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -164,15 +164,6 @@ CREATE TRIGGER notes_au AFTER UPDATE ON notes BEGIN
     INSERT INTO notes_fts(rowid, title, body_md) VALUES (new.id, new.title, new.body_md);
 END;
 
-CREATE TABLE wallets (
-    id INTEGER PRIMARY KEY,
-    chain TEXT NOT NULL,
-    address TEXT NOT NULL,
-    label TEXT NOT NULL DEFAULT '',
-    notes TEXT NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL,
-    UNIQUE(chain, address)
-);
 "#;
 
 /// Row payload for inserting a cached message. Watch-only: no secrets involved.
@@ -254,9 +245,9 @@ impl Store {
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, email, display_name, kind, provider, color FROM accounts ORDER BY id")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, email, display_name, kind, provider, color FROM accounts ORDER BY id",
+        )?;
         let out = stmt
             .query_map([], |row| {
                 Ok(Account {
@@ -353,29 +344,71 @@ impl Store {
         Ok(out)
     }
 
-    /// Cross-account stream: inbox and archive from every account, optionally one account.
+    /// Folders from every account collapsed by role, with synthetic negative ids.
+    pub fn unified_folders(&self) -> Result<Vec<Folder>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.role,
+                    COALESCE(SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END), 0),
+                    COUNT(m.id)
+             FROM folders f
+             LEFT JOIN messages m ON m.folder_id = f.id
+             GROUP BY f.role
+             ORDER BY CASE f.role
+                 WHEN 'inbox' THEN 0
+                 WHEN 'archive' THEN 1
+                 WHEN 'sent' THEN 2
+                 WHEN 'drafts' THEN 3
+                 WHEN 'spam' THEN 4
+                 WHEN 'trash' THEN 5
+                 ELSE 6
+             END",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for (index, row) in rows.enumerate() {
+            let (role, unread, total) = row?;
+            let folder_role = FolderRole::from_db(&role);
+            out.push(Folder {
+                id: -((index as i64) + 1),
+                account_id: 0,
+                name: folder_role_label(&folder_role).to_string(),
+                role: folder_role,
+                unread,
+                total,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Cross-account stream, optionally narrowed to one account and a set of folder roles.
+    /// Roles outside the known set are ignored; no roles means inbox plus archive.
     pub fn unified_messages(
         &self,
         account_id: Option<i64>,
+        roles: Option<Vec<String>>,
         sort: &str,
         limit: i64,
     ) -> Result<Vec<MessageSummary>, StoreError> {
         let order = order_clause(sort);
-        let (where_clause, sql) = match account_id {
-            Some(_) => (
-                "WHERE f.role IN ('inbox', 'archive') AND m.account_id = ?1",
-                format!(
-                    "{SUMMARY_SELECT} WHERE f.role IN ('inbox', 'archive') AND m.account_id = ?1 ORDER BY {order} LIMIT {limit}"
-                ),
+        let role_list = sanitize_roles(roles)
+            .iter()
+            .map(|role| format!("'{role}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = match account_id {
+            Some(_) => format!(
+                "{SUMMARY_SELECT} WHERE f.role IN ({role_list}) AND m.account_id = ?1 ORDER BY {order} LIMIT {limit}"
             ),
-            None => (
-                "WHERE f.role IN ('inbox', 'archive')",
-                format!(
-                    "{SUMMARY_SELECT} WHERE f.role IN ('inbox', 'archive') ORDER BY {order} LIMIT {limit}"
-                ),
+            None => format!(
+                "{SUMMARY_SELECT} WHERE f.role IN ({role_list}) ORDER BY {order} LIMIT {limit}"
             ),
         };
-        let _ = where_clause;
         let mut stmt = self.conn.prepare(&sql)?;
         let out = match account_id {
             Some(id) => stmt
@@ -451,9 +484,9 @@ impl Store {
         };
         let to: Vec<String> = serde_json::from_str(&to_json).unwrap_or_default();
         let cc: Vec<String> = serde_json::from_str(&cc_json).unwrap_or_default();
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, filename, mime, size FROM attachments WHERE message_id = ?1 ORDER BY id")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, filename, mime, size FROM attachments WHERE message_id = ?1 ORDER BY id",
+        )?;
         let attachments = stmt
             .query_map(params![id], |row| {
                 Ok(AttachmentMeta {
@@ -646,45 +679,6 @@ impl Store {
         })
     }
 
-    // ---- wallets (watch-only addresses; never stores keys or seed phrases) ----
-
-    pub fn wallets(&self) -> Result<Vec<Wallet>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, chain, address, label, notes FROM wallets ORDER BY id")?;
-        let out = stmt
-            .query_map([], |row| {
-                Ok(Wallet {
-                    id: row.get(0)?,
-                    chain: row.get(1)?,
-                    address: row.get(2)?,
-                    label: row.get(3)?,
-                    notes: row.get(4)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(out)
-    }
-
-    pub fn add_wallet(&self, input: &WalletInput) -> Result<Wallet, StoreError> {
-        self.conn.execute(
-            "INSERT INTO wallets (chain, address, label, notes, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![input.chain, input.address, input.label, input.notes, now_ts()],
-        )?;
-        Ok(Wallet {
-            id: self.conn.last_insert_rowid(),
-            chain: input.chain.clone(),
-            address: input.address.clone(),
-            label: input.label.clone(),
-            notes: input.notes.clone(),
-        })
-    }
-
-    pub fn delete_wallet(&self, id: i64) -> Result<(), StoreError> {
-        self.conn
-            .execute("DELETE FROM wallets WHERE id = ?1", params![id])?;
-        Ok(())
-    }
 }
 
 fn now_ts() -> i64 {
@@ -711,6 +705,31 @@ fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageSummary> {
         account_email: row.get(12)?,
         folder_name: row.get(13)?,
     })
+}
+
+fn folder_role_label(role: &FolderRole) -> &'static str {
+    match role {
+        FolderRole::Inbox => "Inbox",
+        FolderRole::Sent => "Sent",
+        FolderRole::Drafts => "Drafts",
+        FolderRole::Archive => "Archive",
+        FolderRole::Trash => "Trash",
+        FolderRole::Spam => "Spam",
+        FolderRole::Custom => "Other",
+    }
+}
+
+fn sanitize_roles(roles: Option<Vec<String>>) -> Vec<String> {
+    const KNOWN: [&str; 7] = ["inbox", "sent", "drafts", "archive", "trash", "spam", "custom"];
+    let mut out: Vec<String> = roles
+        .unwrap_or_else(|| vec!["inbox".to_string(), "archive".to_string()])
+        .into_iter()
+        .filter(|role| KNOWN.contains(&role.as_str()))
+        .collect();
+    if out.is_empty() {
+        out.push("inbox".to_string());
+    }
+    out
 }
 
 fn order_clause(sort: &str) -> &'static str {
@@ -772,10 +791,18 @@ mod tests {
     fn accounts_folders_and_messages_roundtrip() {
         let store = Store::open_in_memory().unwrap();
         let account = store
-            .add_account("mara@example.com", "Mara", "custom", &AccountKind::Imap, Some("#e07a3a"))
+            .add_account(
+                "mara@example.com",
+                "Mara",
+                "custom",
+                &AccountKind::Imap,
+                Some("#e07a3a"),
+            )
             .unwrap();
         assert_eq!(account.provider, "custom");
-        let folder = store.add_folder(account.id, "Inbox", &FolderRole::Inbox).unwrap();
+        let folder = store
+            .add_folder(account.id, "Inbox", &FolderRole::Inbox)
+            .unwrap();
         let msg_id = seed_message(&store, folder.id);
 
         let folders = store.folders(account.id).unwrap();
@@ -804,9 +831,17 @@ mod tests {
     fn search_messages_uses_fts_and_survives_flag_updates() {
         let store = Store::open_in_memory().unwrap();
         let account = store
-            .add_account("mara@example.com", "Mara", "custom", &AccountKind::Imap, None)
+            .add_account(
+                "mara@example.com",
+                "Mara",
+                "custom",
+                &AccountKind::Imap,
+                None,
+            )
             .unwrap();
-        let folder = store.add_folder(account.id, "Inbox", &FolderRole::Inbox).unwrap();
+        let folder = store
+            .add_folder(account.id, "Inbox", &FolderRole::Inbox)
+            .unwrap();
         let id = seed_message(&store, folder.id);
         store.set_starred(id, false).unwrap();
 
@@ -825,11 +860,23 @@ mod tests {
             .add_account("one@example.com", "One", "custom", &AccountKind::Imap, None)
             .unwrap();
         let second = store
-            .add_account("two@proton.me", "Two", "proton", &AccountKind::ProtonApi, None)
+            .add_account(
+                "two@proton.me",
+                "Two",
+                "proton",
+                &AccountKind::ProtonApi,
+                None,
+            )
             .unwrap();
-        let first_inbox = store.add_folder(first.id, "Inbox", &FolderRole::Inbox).unwrap();
-        let first_sent = store.add_folder(first.id, "Sent", &FolderRole::Sent).unwrap();
-        let second_inbox = store.add_folder(second.id, "Inbox", &FolderRole::Inbox).unwrap();
+        let first_inbox = store
+            .add_folder(first.id, "Inbox", &FolderRole::Inbox)
+            .unwrap();
+        let first_sent = store
+            .add_folder(first.id, "Sent", &FolderRole::Sent)
+            .unwrap();
+        let second_inbox = store
+            .add_folder(second.id, "Inbox", &FolderRole::Inbox)
+            .unwrap();
 
         let mut older = NewMessage {
             account_id: first.id,
@@ -913,32 +960,75 @@ mod tests {
     }
 
     #[test]
-    fn wallets_and_calendar() {
+    fn unified_folders_aggregate_by_role_across_accounts() {
         let store = Store::open_in_memory().unwrap();
-        let wallet = store
-            .add_wallet(&WalletInput {
-                chain: "btc".into(),
-                address: "bc1qexample".into(),
-                label: "Cold".into(),
-                notes: String::new(),
-            })
+        let first = store
+            .add_account("one@example.com", "One", "custom", &AccountKind::Imap, None)
             .unwrap();
-        assert_eq!(store.wallets().unwrap().len(), 1);
+        let second = store
+            .add_account("two@example.com", "Two", "custom", &AccountKind::Imap, None)
+            .unwrap();
+        let inbox_a = store.add_folder(first.id, "Inbox", &FolderRole::Inbox).unwrap();
+        let inbox_b = store.add_folder(second.id, "Inbox", &FolderRole::Inbox).unwrap();
+        let spam = store.add_folder(first.id, "Spam", &FolderRole::Spam).unwrap();
 
-        let duplicate = store.add_wallet(&WalletInput {
-            chain: "btc".into(),
-            address: "bc1qexample".into(),
-            label: "Dup".into(),
-            notes: String::new(),
-        });
-        assert!(duplicate.is_err());
+        for (index, folder_id) in [inbox_a.id, inbox_b.id, spam.id].iter().enumerate() {
+            let message = NewMessage {
+                account_id: first.id,
+                folder_id: *folder_id,
+                thread_id: None,
+                uid: Some(index as i64),
+                from_name: Some("Sender"),
+                from_email: Some("sender@example.com"),
+                to: &["one@example.com"],
+                subject: "Message",
+                snippet: "body",
+                body_text: Some("body"),
+                body_html: None,
+                date: 1_700_000_000 + index as i64,
+                is_read: false,
+                is_starred: false,
+                has_attachments: false,
+            };
+            store.insert_message(&message).unwrap();
+        }
 
-        store.delete_wallet(wallet.id).unwrap();
-        assert!(store.wallets().unwrap().is_empty());
+        let folders = store.unified_folders().unwrap();
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0].role, FolderRole::Inbox);
+        assert_eq!(folders[0].name, "Inbox");
+        assert_eq!(folders[0].unread, 2);
+        assert_eq!(folders[0].total, 2);
+        assert!(folders[0].id < 0);
+        assert_eq!(folders[1].role, FolderRole::Spam);
 
+        let spam_only = store
+            .unified_messages(None, Some(vec!["spam".to_string()]), "date", 50)
+            .unwrap();
+        assert_eq!(spam_only.len(), 1);
+        assert_eq!(spam_only[0].folder_name, "Spam");
+
+        // Unknown roles are ignored instead of reaching SQL.
+        let fallback = store
+            .unified_messages(None, Some(vec!["'; DROP TABLE messages; --".to_string()]), "date", 50)
+            .unwrap();
+        assert_eq!(fallback.len(), 2);
+        assert_eq!(store.messages(inbox_a.id, "date").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn calendar_events_roundtrip() {
+        let store = Store::open_in_memory().unwrap();
         let calendar = store.add_calendar("Work", "#e07a3a", "local").unwrap();
         let event = store
-            .add_event(calendar.id, "Design review", 1_700_000_000, 1_700_003_600, false, Some("Room 2"))
+            .add_event(
+                calendar.id,
+                "Design review",
+                1_700_000_000,
+                1_700_003_600,
+                false,
+                Some("Room 2"),
+            )
             .unwrap();
         let events = store.events().unwrap();
         assert_eq!(events.len(), 1);

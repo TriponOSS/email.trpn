@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import Button from './components/ui/Button.svelte';
   import { cn } from './cn';
   import { avatarTint, initials } from './format';
   import { sidemenu } from './sidemenu.svelte';
@@ -14,7 +15,6 @@
   let { accounts, activeAccountId, onaccountchange }: Props = $props();
 
   let menuOpen = $state(false);
-  let sectionOpen = $state(false);
 
   const activeAccount = $derived(
     accounts.find((a) => a.id === activeAccountId) ?? accounts[0] ?? null
@@ -25,22 +25,14 @@
     menuOpen = false;
     onaccountchange(id);
   }
-
-  function pickItem(id: string) {
-    sectionOpen = false;
-    sidemenu.current?.onselect(id);
-  }
-
-  function runFooter() {
-    sectionOpen = false;
-    sidemenu.current?.onfooter?.();
-  }
 </script>
 
 <aside
   class={cn(
     'flex shrink-0 flex-col gap-1 overflow-hidden transition-[width,opacity,padding] duration-300 ease-out',
-    section ? 'w-52 py-1 pr-2 opacity-100 max-[900px]:w-16' : 'pointer-events-none w-0 py-1 pr-0 opacity-0'
+    section
+      ? 'w-60 py-1 pr-2 opacity-100 max-[900px]:w-16'
+      : 'pointer-events-none w-0 py-1 pr-0 opacity-0'
   )}
   aria-hidden={section ? undefined : 'true'}
 >
@@ -52,92 +44,81 @@
   </div>
 
   {#if section}
-    <div class="relative">
-      <button
-        type="button"
-        class="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 text-left text-[13px] font-medium text-muted-foreground transition-colors outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 max-[900px]:justify-center max-[900px]:px-0"
-        onclick={() => (sectionOpen = !sectionOpen)}
-        aria-expanded={sectionOpen}
-        aria-haspopup="menu"
-        title={section.title}
-      >
-        <span class="min-w-0 flex-1 truncate max-[900px]:hidden">{section.title}</span>
-        <Icon name="chevronDown" size={14} />
-      </button>
-
-      {#if sectionOpen}
-        <div
-          class="absolute top-full left-0 z-40 mt-1.5 max-h-96 w-full min-w-56 overflow-y-auto rounded-lg border border-border/50 bg-popover p-1 shadow-xl shadow-black/40"
-          role="menu"
-          aria-label={section.title}
-        >
-          {#each section.sections as group, index (index)}
-            {#if group.label}
-              <p class="px-2 pt-2 pb-1 text-[10px] font-medium text-muted-foreground/80">
-                {group.label}
-              </p>
-            {/if}
-            {#each group.items as item (item.id)}
-              <button
-                type="button"
-                role="menuitem"
-                disabled={item.disabled}
-                class={cn(
-                  'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors',
-                  item.disabled ? 'cursor-default' : 'cursor-pointer hover:bg-accent',
-                  item.active && 'bg-accent/60'
-                )}
-                onclick={() => {
-                  if (!item.disabled) pickItem(item.id);
-                }}
-              >
-                {#if item.dot}
-                  <span class="size-2 shrink-0 rounded-full" style:background={item.dot}></span>
-                {/if}
-                <span class="min-w-0 flex-1">
-                  <span class="block truncate text-[13px]">{item.label}</span>
-                  {#if item.sub}
-                    <span class="block truncate text-[10px] text-muted-foreground">{item.sub}</span>
-                  {/if}
-                </span>
-                {#if item.badge}
-                  <span class="shrink-0 text-[10px] font-medium text-muted-foreground">{item.badge}</span>
-                {/if}
-                {#if item.active}
-                  <Icon name="check" size={13} />
-                {/if}
-              </button>
-            {/each}
-          {/each}
-
-          {#if section.footer}
-            <div class="my-1 h-px bg-border/60"></div>
-            <button
-              type="button"
-              role="menuitem"
-              class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent"
-              onclick={runFooter}
-            >
-              <Icon name="plus" size={15} />
-              <span class="flex-1 text-[13px]">{section.footer.label}</span>
-            </button>
-          {/if}
-        </div>
-      {/if}
-    </div>
-  {/if}
-
-  {#if activeAccount?.kind === 'protonApi'}
-    <p
-      class="mt-1 rounded-lg bg-primary/10 px-2.5 py-2 text-[10px] leading-snug text-primary max-[900px]:hidden"
-    >
-      Proton free plan via unofficial API. May break without notice.
+    <p class="shrink-0 truncate px-3 text-[11px] font-medium text-muted-foreground max-[900px]:hidden">
+      {section.title}
     </p>
+
+    <div class="scroll-area min-h-0 flex-1 space-y-0.5 px-1 py-0.5">
+      {#each section.sections as group, index (index)}
+        {#if group.label}
+          <p class="px-2 pt-2 pb-0.5 text-[10px] font-medium text-muted-foreground/80 max-[900px]:hidden">
+            {group.label}
+          </p>
+        {/if}
+        {#each group.items as item (item.id)}
+          <button
+            type="button"
+            disabled={item.disabled}
+            aria-current={item.active ? 'true' : undefined}
+            class={cn(
+              'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60 max-[900px]:justify-center max-[900px]:px-0',
+              item.disabled
+                ? 'cursor-default text-muted-foreground'
+                : 'cursor-pointer',
+              !item.disabled && item.active
+                ? 'bg-accent text-accent-foreground'
+                : !item.disabled && 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+            )}
+            onclick={() => {
+              if (!item.disabled) sidemenu.current?.onselect(item.id);
+            }}
+          >
+            {#if item.dot}
+              <span class="size-2 shrink-0 rounded-full" style:background={item.dot}></span>
+            {:else if item.icon}
+              <span class="shrink-0">
+                <Icon name={item.icon} size={15} />
+              </span>
+            {/if}
+            <span class="min-w-0 flex-1 max-[900px]:hidden">
+              <span class="block truncate text-[13px]">{item.label}</span>
+              {#if item.sub}
+                <span class="block truncate text-[10px] text-muted-foreground">{item.sub}</span>
+              {/if}
+            </span>
+            {#if item.badge}
+              <span class="shrink-0 text-[10px] font-medium text-muted-foreground max-[900px]:hidden">
+                {item.badge}
+              </span>
+            {/if}
+            {#if item.active}
+              <span class="shrink-0 max-[900px]:hidden" aria-hidden="true">
+                <Icon name="check" size={13} />
+              </span>
+            {/if}
+          </button>
+        {/each}
+      {/each}
+    </div>
+
+    {#if section.footer}
+      <div class="shrink-0 px-1 pb-1">
+        <Button
+          variant="secondary"
+          size="sm"
+          class="w-full"
+          onclick={() => sidemenu.current?.onfooter?.()}
+        >
+          <Icon name="plus" size={14} />
+          <span class="truncate max-[900px]:hidden">{section.footer.label}</span>
+        </Button>
+      </div>
+    {/if}
+  {:else}
+    <div class="flex-1"></div>
   {/if}
 
-  <div class="flex-1"></div>
-
-  <div class="relative">
+  <div class="relative shrink-0">
     {#if menuOpen}
       <div
         class="absolute bottom-full left-0 z-40 mb-1.5 w-full min-w-44 rounded-lg border border-border/50 bg-popover p-1 shadow-xl shadow-black/40"
