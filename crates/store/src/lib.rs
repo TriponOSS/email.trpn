@@ -37,6 +37,7 @@ CREATE TABLE folders (
     account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'custom',
+    imap_name TEXT,
     uidvalidity INTEGER,
     uidnext INTEGER,
     UNIQUE(account_id, name)
@@ -565,6 +566,41 @@ impl Store {
             )
             .optional()?;
         Ok(id)
+    }
+
+    /// IMAP UID of a cached message, when it has one.
+    pub fn message_uid_value(&self, id: i64) -> Result<Option<i64>, StoreError> {
+        let uid = self
+            .conn
+            .query_row(
+                "SELECT uid FROM messages WHERE id = ?1",
+                params![id],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?;
+        Ok(uid.flatten())
+    }
+
+    /// Remember the server-side mailbox name a folder maps onto.
+    pub fn set_folder_imap_name(&self, folder_id: i64, imap_name: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE folders SET imap_name = ?1 WHERE id = ?2",
+            params![imap_name, folder_id],
+        )?;
+        Ok(())
+    }
+
+    /// Server mailbox name for a folder, falling back to the display name plus its UIDVALIDITY.
+    pub fn folder_imap_name(&self, folder_id: i64) -> Result<Option<String>, StoreError> {
+        let name = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(imap_name, name) FROM folders WHERE id = ?1",
+                params![folder_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(name)
     }
 
     /// Remember the sync state of a folder after a successful SELECT.
@@ -1170,6 +1206,28 @@ mod tests {
 
         store.delete_note(note.id).unwrap();
         assert!(store.notes().unwrap().is_empty());
+    }
+
+    #[test]
+    fn folder_imap_names_round_trip() {
+        let store = Store::open_in_memory().unwrap();
+        let account = store
+            .add_account("mara@example.com", "Mara", "custom", &AccountKind::Imap, None)
+            .unwrap();
+        let folder = store
+            .add_folder(account.id, "Archive", &FolderRole::Archive)
+            .unwrap();
+        assert_eq!(
+            store.folder_imap_name(folder.id).unwrap().as_deref(),
+            Some("Archive")
+        );
+        store
+            .set_folder_imap_name(folder.id, "[Gmail]/All Mail")
+            .unwrap();
+        assert_eq!(
+            store.folder_imap_name(folder.id).unwrap().as_deref(),
+            Some("[Gmail]/All Mail")
+        );
     }
 
     #[test]

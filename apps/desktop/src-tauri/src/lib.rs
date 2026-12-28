@@ -263,16 +263,76 @@ fn search_messages(
     store.search_messages(&query, &sort).map_err(err)
 }
 
+/// Best-effort push of a flag change to the server that owns the message.
+fn push_flags(state: &AppState, message_id: i64, seen: bool, flagged: bool) {
+    let target = {
+        let Ok(store) = state.store.lock() else { return };
+        let resolved = (|| -> Result<Option<(Account, String, u32)>, String> {
+            let Some(summary) = store.message_summary(message_id).map_err(err)? else {
+                return Ok(None);
+            };
+            let Some(account) = store.account(summary.account_id).map_err(err)? else {
+                return Ok(None);
+            };
+            if account.imap_host.is_none() {
+                return Ok(None);
+            }
+            let Some(mailbox) = store.folder_imap_name(summary.folder_id).map_err(err)? else {
+                return Ok(None);
+            };
+            let Some(uid) = store.message_uid_value(message_id).map_err(err)? else {
+                return Ok(None);
+            };
+            if uid <= 0 {
+                return Ok(None);
+            }
+            Ok(Some((account, mailbox, uid as u32)))
+        })();
+        match resolved {
+            Ok(target) => target,
+            Err(_) => None,
+        }
+    };
+
+    let Some((account, mailbox, uid)) = target else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let Ok(Some(password)) = stored_password(account.id) else {
+            return;
+        };
+        let _ = trpn_transport::set_flags(&account, &password, &mailbox, uid, seen, flagged);
+    });
+}
+
 #[tauri::command]
 fn set_read(id: i64, read: bool, state: State<'_, AppState>) -> Result<(), String> {
-    let store = state.store.lock().map_err(err)?;
-    store.set_read(id, read).map_err(err)
+    let flagged = {
+        let store = state.store.lock().map_err(err)?;
+        store.set_read(id, read).map_err(err)?;
+        store
+            .message_summary(id)
+            .map_err(err)?
+            .map(|summary| summary.is_starred)
+            .unwrap_or(false)
+    };
+    push_flags(state.inner(), id, read, flagged);
+    Ok(())
 }
 
 #[tauri::command]
 fn set_starred(id: i64, starred: bool, state: State<'_, AppState>) -> Result<(), String> {
-    let store = state.store.lock().map_err(err)?;
-    store.set_starred(id, starred).map_err(err)
+    let seen = {
+        let store = state.store.lock().map_err(err)?;
+        store.set_starred(id, starred).map_err(err)?;
+        store
+            .message_summary(id)
+            .map_err(err)?
+            .map(|summary| summary.is_read)
+            .unwrap_or(false)
+    };
+    push_flags(state.inner(), id, seen, starred);
+    Ok(())
 }
 
 #[tauri::command]

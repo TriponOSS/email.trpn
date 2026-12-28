@@ -161,7 +161,12 @@ pub fn sync_account(
             Ok(mailbox) => mailbox,
             Err(_) => continue,
         };
-        let folder = store.ensure_folder(account.id, &folder_name_for_mailbox(&raw_name), &role)?;
+        let folder = store.ensure_folder(
+            account.id,
+            &folder_name_for_mailbox(&raw_name),
+            &role,
+        )?;
+        store.set_folder_imap_name(folder.id, &raw_name)?;
         let uidvalidity = mailbox.uid_validity.unwrap_or(0) as i64;
         let uidnext = mailbox.uid_next.unwrap_or(0) as i64;
         report.folders += 1;
@@ -260,6 +265,46 @@ pub fn check_login(
     let count = mailboxes.len();
     session.logout().map_err(imap_err)?;
     Ok(count)
+}
+
+/// Push local flag changes for one message back to the server (best effort).
+pub fn set_flags(
+    account: &Account,
+    password: &str,
+    mailbox: &str,
+    uid: u32,
+    seen: bool,
+    flagged: bool,
+) -> Result<(), MailError> {
+    let host = account
+        .imap_host
+        .clone()
+        .ok_or_else(|| MailError::Config("no IMAP host for this account".to_string()))?;
+    let port = account.imap_port.unwrap_or(993).clamp(1, u16::MAX as i64) as u16;
+    let login = account
+        .username
+        .clone()
+        .unwrap_or_else(|| account.email.clone());
+
+    let tls = native_tls::TlsConnector::builder().build()?;
+    let client = imap::connect((host.as_str(), port), host.as_str(), &tls).map_err(imap_err)?;
+    let mut session = client
+        .login(login.as_str(), password)
+        .map_err(|e| imap_err(e.0))?;
+    session.select(mailbox).map_err(imap_err)?;
+
+    let uid_set = uid.to_string();
+    let wanted = if seen { "+FLAGS" } else { "-FLAGS" };
+    session
+        .uid_store(&uid_set, wanted, "(\\Seen)")
+        .map_err(imap_err)?;
+    let starred = if flagged { "+FLAGS" } else { "-FLAGS" };
+    session
+        .uid_store(&uid_set, starred, "(\\Flagged)")
+        .map_err(imap_err)?;
+
+    session.logout().map_err(imap_err)?;
+    Ok(())
 }
 
 /// Everything needed to hand one message to SMTP.

@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { backend, onSendEvent, onSyncEvent } from './backend';
+  import { onMount } from 'svelte';
+  import { backend, browserPreview, onSendEvent, onSyncEvent } from './backend';
+  import { session } from './session';
   import type {
     Account,
     Folder,
@@ -391,6 +393,12 @@
 
   $effect(() => {
     void loadStream(scope, activeFolderId, sort);
+  });
+
+  onMount(() => {
+    if (browserPreview || session.syncedOnLaunch) return;
+    session.syncedOnLaunch = true;
+    void syncNow();
   });
 
   $effect(() => {
