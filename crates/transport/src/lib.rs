@@ -89,7 +89,7 @@ pub fn parse_message(raw: &[u8], flags: &[String]) -> Option<ParsedMessage> {
     let date = parsed
         .date()
         .map(|date| date.to_timestamp())
-        .unwrap_or_else(|| now_ts());
+        .unwrap_or_else(now_ts);
     let read = flags.iter().any(|flag| flag.eq_ignore_ascii_case("\\Seen"));
     let starred = flags
         .iter()
@@ -398,6 +398,6 @@ Thanks,\r\nAria\r\n";
 
         let unread = parse_message(raw, &[]).expect("parsed");
         assert!(!unread.is_read);
-        assert_eq!(snippet_of(&unread.body_text).len() <= 160, true);
+        assert!(snippet_of(&unread.body_text).len() <= 160);
     }
 }
