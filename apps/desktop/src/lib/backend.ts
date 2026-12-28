@@ -9,6 +9,7 @@ import type {
   MessageSummary,
   Note,
   NoteInput,
+  MailSort,
   ProviderPreset,
   Wallet,
   WalletInput
@@ -26,10 +27,13 @@ export interface Backend {
   listProviders(): Promise<ProviderPreset[]>;
   listAccounts(): Promise<Account[]>;
   addAccount(input: AddAccountInput): Promise<Account>;
+  deleteAccount(id: number): Promise<void>;
   listFolders(accountId: number): Promise<Folder[]>;
-  listMessages(folderId: number): Promise<MessageSummary[]>;
+  listMessages(folderId: number, sort: MailSort): Promise<MessageSummary[]>;
+  /** Combined inbox + archive stream, optionally limited to one account. */
+  unifiedMessages(accountId: number | null, sort: MailSort): Promise<MessageSummary[]>;
   getMessage(id: number): Promise<MessageBody | null>;
-  searchMessages(query: string): Promise<MessageSummary[]>;
+  searchMessages(query: string, sort: MailSort): Promise<MessageSummary[]>;
   setRead(id: number, read: boolean): Promise<void>;
   setStarred(id: number, starred: boolean): Promise<void>;
   listNotes(): Promise<Note[]>;
@@ -52,10 +56,13 @@ const tauriBackend: Backend = {
   listProviders: () => invoke<ProviderPreset[]>('list_providers'),
   listAccounts: () => invoke<Account[]>('list_accounts'),
   addAccount: (input) => invoke<Account>('add_account', { ...input }),
+  deleteAccount: (id) => invoke<void>('delete_account', { id }),
   listFolders: (accountId) => invoke<Folder[]>('list_folders', { accountId }),
-  listMessages: (folderId) => invoke<MessageSummary[]>('list_messages', { folderId }),
+  listMessages: (folderId, sort) => invoke<MessageSummary[]>('list_messages', { folderId, sort }),
+  unifiedMessages: (accountId, sort) =>
+    invoke<MessageSummary[]>('unified_messages', { accountId, sort }),
   getMessage: (id) => invoke<MessageBody | null>('get_message', { id }),
-  searchMessages: (query) => invoke<MessageSummary[]>('search_messages', { query }),
+  searchMessages: (query, sort) => invoke<MessageSummary[]>('search_messages', { query, sort }),
   setRead: (id, read) => invoke<void>('set_read', { id, read }),
   setStarred: (id, starred) => invoke<void>('set_starred', { id, starred }),
   listNotes: () => invoke<Note[]>('list_notes'),

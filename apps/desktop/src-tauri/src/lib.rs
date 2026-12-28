@@ -69,9 +69,28 @@ fn list_folders(account_id: i64, state: State<'_, AppState>) -> Result<Vec<Folde
 }
 
 #[tauri::command]
-fn list_messages(folder_id: i64, state: State<'_, AppState>) -> Result<Vec<MessageSummary>, String> {
+fn list_messages(
+    folder_id: i64,
+    sort: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<MessageSummary>, String> {
     let store = state.store.lock().map_err(err)?;
-    store.messages(folder_id).map_err(err)
+    let sort = sort.unwrap_or_else(|| "date".to_string());
+    store.messages(folder_id, &sort).map_err(err)
+}
+
+#[tauri::command]
+fn unified_messages(
+    account_id: Option<i64>,
+    sort: Option<String>,
+    limit: Option<i64>,
+    state: State<'_, AppState>,
+) -> Result<Vec<MessageSummary>, String> {
+    let store = state.store.lock().map_err(err)?;
+    let sort = sort.unwrap_or_else(|| "date".to_string());
+    store
+        .unified_messages(account_id, &sort, limit.unwrap_or(200))
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -81,9 +100,14 @@ fn get_message(id: i64, state: State<'_, AppState>) -> Result<Option<MessageBody
 }
 
 #[tauri::command]
-fn search_messages(query: String, state: State<'_, AppState>) -> Result<Vec<MessageSummary>, String> {
+fn search_messages(
+    query: String,
+    sort: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<MessageSummary>, String> {
     let store = state.store.lock().map_err(err)?;
-    store.search_messages(&query).map_err(err)
+    let sort = sort.unwrap_or_else(|| "date".to_string());
+    store.search_messages(&query, &sort).map_err(err)
 }
 
 #[tauri::command]
@@ -96,6 +120,12 @@ fn set_read(id: i64, read: bool, state: State<'_, AppState>) -> Result<(), Strin
 fn set_starred(id: i64, starred: bool, state: State<'_, AppState>) -> Result<(), String> {
     let store = state.store.lock().map_err(err)?;
     store.set_starred(id, starred).map_err(err)
+}
+
+#[tauri::command]
+fn delete_account(id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    let store = state.store.lock().map_err(err)?;
+    store.delete_account(id).map_err(err)
 }
 
 #[tauri::command]
@@ -172,8 +202,10 @@ pub fn run() {
             list_providers,
             list_accounts,
             add_account,
+            delete_account,
             list_folders,
             list_messages,
+            unified_messages,
             get_message,
             search_messages,
             set_read,

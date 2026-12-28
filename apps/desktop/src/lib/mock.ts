@@ -7,6 +7,7 @@ import type {
   CalendarInfo,
   Folder,
   FolderRole,
+  MailSort,
   MessageBody,
   MessageSummary,
   Note,
@@ -532,8 +533,36 @@ function toSummary(m: MockMessage): MessageSummary {
     date: m.date,
     isRead: m.isRead,
     isStarred: m.isStarred,
-    hasAttachments: m.hasAttachments
+    hasAttachments: m.hasAttachments,
+    accountEmail: accounts.find((a) => a.id === m.accountId)?.email ?? '',
+    folderName: folders.find((f) => f.id === m.folderId)?.name ?? ''
   };
+}
+
+function sortSummaries(list: MessageSummary[], sort: MailSort): MessageSummary[] {
+  const copy = [...list];
+  if (sort === 'sender') {
+    copy.sort(
+      (a, b) =>
+        (a.fromName ?? a.fromEmail ?? '').localeCompare(b.fromName ?? b.fromEmail ?? '') ||
+        b.date - a.date
+    );
+  } else if (sort === 'account') {
+    copy.sort((a, b) => a.accountEmail.localeCompare(b.accountEmail) || b.date - a.date);
+  } else {
+    copy.sort((a, b) => b.date - a.date || b.id - a.id);
+  }
+  return copy;
+}
+
+const ROLE_BY_FOLDER = new Map<number, FolderRole>();
+
+function folderRole(folderId: number): FolderRole | undefined {
+  const cached = ROLE_BY_FOLDER.get(folderId);
+  if (cached) return cached;
+  const role = folders.find((f) => f.id === folderId)?.role;
+  if (role) ROLE_BY_FOLDER.set(folderId, role);
+  return role;
 }
 
 function toBody(m: MockMessage): MessageBody {
@@ -619,11 +648,34 @@ export function createMockBackend(): Backend {
       return out;
     },
 
-    async listMessages(folderId: number) {
-      return messages
-        .filter((m) => m.folderId === folderId)
-        .sort((a, b) => b.date - a.date || b.id - a.id)
-        .map(toSummary);
+    async deleteAccount(id: number) {
+      const index = accounts.findIndex((a) => a.id === id);
+      if (index >= 0) accounts.splice(index, 1);
+      for (let i = folders.length - 1; i >= 0; i--) {
+        if (folders[i].accountId === id) {
+          ROLE_BY_FOLDER.delete(folders[i].id);
+          folders.splice(i, 1);
+        }
+      }
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].accountId === id) messages.splice(i, 1);
+      }
+    },
+
+    async listMessages(folderId: number, sort: MailSort) {
+      return sortSummaries(
+        messages.filter((m) => m.folderId === folderId).map(toSummary),
+        sort
+      );
+    },
+
+    async unifiedMessages(accountId: number | null, sort: MailSort) {
+      const stream = messages.filter((m) => {
+        const role = folderRole(m.folderId);
+        if (role !== 'inbox' && role !== 'archive') return false;
+        return accountId === null || m.accountId === accountId;
+      });
+      return sortSummaries(stream.map(toSummary), sort).slice(0, 200);
     },
 
     async getMessage(id: number) {
@@ -631,16 +683,14 @@ export function createMockBackend(): Backend {
       return found ? toBody(found) : null;
     },
 
-    async searchMessages(query: string) {
+    async searchMessages(query: string, sort: MailSort) {
       const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
       if (terms.length === 0) return [];
-      return messages
-        .filter((m) => {
-          const hay = `${m.subject} ${m.snippet} ${m.bodyText ?? ''} ${m.fromName ?? ''} ${m.fromEmail ?? ''}`.toLowerCase();
-          return terms.every((t) => hay.includes(t));
-        })
-        .sort((a, b) => b.date - a.date)
-        .map(toSummary);
+      const hits = messages.filter((m) => {
+        const hay = `${m.subject} ${m.snippet} ${m.bodyText ?? ''} ${m.fromName ?? ''} ${m.fromEmail ?? ''}`.toLowerCase();
+        return terms.every((t) => hay.includes(t));
+      });
+      return sortSummaries(hits.map(toSummary), sort);
     },
 
     async setRead(id: number, read: boolean) {

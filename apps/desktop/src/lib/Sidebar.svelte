@@ -3,27 +3,18 @@
   import { cn } from './cn';
   import { avatarTint, initials } from './format';
   import { sidemenu } from './sidemenu.svelte';
-  import type { Account, ViewId } from './types';
+  import type { Account } from './types';
 
   interface Props {
-    view: ViewId;
     accounts: Account[];
     activeAccountId: number | null;
-    onchange: (view: ViewId) => void;
     onaccountchange: (id: number) => void;
   }
 
-  let { view, accounts, activeAccountId, onchange, onaccountchange }: Props = $props();
+  let { accounts, activeAccountId, onaccountchange }: Props = $props();
 
   let menuOpen = $state(false);
   let sectionOpen = $state(false);
-
-  const items: Array<{ id: ViewId; icon: string; label: string; key: string }> = [
-    { id: 'mail', icon: 'mail', label: 'Mail', key: 'Ctrl+1' },
-    { id: 'calendar', icon: 'calendar', label: 'Calendar', key: 'Ctrl+2' },
-    { id: 'notes', icon: 'note', label: 'Notes', key: 'Ctrl+3' },
-    { id: 'wallets', icon: 'wallet', label: 'Wallets', key: 'Ctrl+4' }
-  ];
 
   const activeAccount = $derived(
     accounts.find((a) => a.id === activeAccountId) ?? accounts[0] ?? null
@@ -46,36 +37,22 @@
   }
 </script>
 
-<aside class="flex w-52 shrink-0 flex-col gap-1 py-1 pr-2 max-[900px]:w-16">
-  <div class="flex h-11 items-center px-3">
+<aside
+  class={cn(
+    'flex shrink-0 flex-col gap-1 overflow-hidden transition-[width,opacity,padding] duration-300 ease-out',
+    section ? 'w-52 py-1 pr-2 opacity-100 max-[900px]:w-16' : 'pointer-events-none w-0 py-1 pr-0 opacity-0'
+  )}
+  aria-hidden={section ? undefined : 'true'}
+>
+  <div class="flex h-10 shrink-0 items-center px-3">
     <span class="font-display text-[19px] leading-none font-semibold tracking-tight max-[900px]:hidden">
       trpn<span class="text-primary">.</span>mail
     </span>
-    <span class="hidden font-display text-lg font-semibold max-[900px]:inline">t.</span>
+    <span class="font-display hidden text-lg font-semibold max-[900px]:inline">t.</span>
   </div>
 
-  <nav class="mt-2 flex flex-col gap-1" aria-label="Primary">
-    {#each items as item (item.id)}
-      <button
-        type="button"
-        class={cn(
-          'flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60 max-[900px]:justify-center max-[900px]:px-0',
-          view === item.id
-            ? 'bg-accent text-accent-foreground shadow-sm shadow-black/20'
-            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-        )}
-        onclick={() => onchange(item.id)}
-        title="{item.label} ({item.key})"
-        aria-current={view === item.id ? 'page' : undefined}
-      >
-        <Icon name={item.icon} size={17} />
-        <span class="max-[900px]:hidden">{item.label}</span>
-      </button>
-    {/each}
-  </nav>
-
   {#if section}
-    <div class="relative mt-1">
+    <div class="relative">
       <button
         type="button"
         class="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 text-left text-[13px] font-medium text-muted-foreground transition-colors outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 max-[900px]:justify-center max-[900px]:px-0"

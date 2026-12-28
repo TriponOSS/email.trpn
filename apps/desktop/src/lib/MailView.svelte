@@ -1,8 +1,8 @@
 <script lang="ts">
   import { backend } from './backend';
-  import type { Account, Folder, MessageBody, MessageSummary } from './types';
+  import type { Account, Folder, MailSort, MessageBody, MessageSummary } from './types';
   import { avatarTint, formatBytes, formatFullDate, formatTime, initials } from './format';
-  import { sidemenu } from './sidemenu.svelte';
+  import { sidemenu, type SideMenuItem } from './sidemenu.svelte';
   import { cn } from './cn';
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
@@ -12,24 +12,19 @@
   interface Props {
     accounts: Account[];
     activeAccountId: number | null;
-    folders: Folder[];
-    activeFolderId: number | null;
-    onfolderchange: (id: number) => void;
+    onaccountchange: (id: number) => void;
     onaddaccount: () => void;
-    onrefreshfolders: () => void;
   }
 
-  let {
-    accounts,
-    activeAccountId,
-    folders,
-    activeFolderId,
-    onfolderchange,
-    onaddaccount,
-    onrefreshfolders
-  }: Props = $props();
+  let { accounts, activeAccountId, onaccountchange, onaddaccount }: Props = $props();
 
+  let scope = $state<'all' | number>('all');
+  let folders = $state<Folder[]>([]);
+  let foldersFor = $state<number | null>(null);
+  let activeFolderId = $state<number | null>(null);
+  let sort = $state<MailSort>('date');
   let messages = $state<MessageSummary[]>([]);
+  let loadedKey = $state('');
   let selectedId = $state<number | null>(null);
   let selected = $state<MessageBody | null>(null);
   let query = $state('');
@@ -37,12 +32,22 @@
   let searching = $state(false);
   let loading = $state(true);
   let error = $state<string | null>(null);
-  let loadedFolderId = $state<number | null>(null);
+  let lastAccountId: number | null = null;
+  let primed = $state(false);
 
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
+  const scopeAccount = $derived(
+    typeof scope === 'number' ? (accounts.find((a) => a.id === scope) ?? null) : null
+  );
   const activeFolder = $derived(folders.find((f) => f.id === activeFolderId) ?? null);
   const shown = $derived(searching ? searchHits : messages);
+  const stream = $derived(activeFolderId === null);
+  const streamTitle = $derived(
+    scope === 'all'
+      ? 'All inboxes'
+      : `${scopeAccount?.displayName || scopeAccount?.email || 'Account'}${activeFolder ? ` · ${activeFolder.name}` : ' · All mail'}`
+  );
   const paragraphs = $derived(
     (selected?.bodyText ?? '').split(/\n{2,}/).filter((p) => p.trim().length > 0)
   );
@@ -56,58 +61,156 @@
     selected = null;
   }
 
-  async function loadFolder(id: number) {
-    loadedFolderId = id;
+  function sourceLabel(m: MessageSummary): string {
+    if (scope === 'all') return stream ? `${m.accountEmail} · ${m.folderName}` : m.accountEmail;
+    return stream ? m.folderName : '';
+  }
+
+  async function loadStream(scopeValue: 'all' | number, folder: number | null, order: MailSort) {
+    const key = `${scopeValue}|${folder ?? '-'}|${order}`;
+    if (key === loadedKey) return;
+    loadedKey = key;
     loading = true;
+    error = null;
     closeReader();
-    searching = false;
-    query = '';
-    searchHits = [];
     try {
-      messages = await backend.listMessages(id);
+      if (scopeValue === 'all') {
+        folders = [];
+        foldersFor = null;
+        messages = await backend.unifiedMessages(null, order);
+      } else {
+        if (foldersFor !== scopeValue) {
+          folders = await backend.listFolders(scopeValue);
+          foldersFor = scopeValue;
+        }
+        messages =
+          folder === null
+            ? await backend.unifiedMessages(scopeValue, order)
+            : await backend.listMessages(folder, order);
+      }
     } catch (err) {
       error = errorText(err);
+      loadedKey = '';
     } finally {
       loading = false;
     }
   }
 
   $effect(() => {
-    const accountId = activeAccountId;
-    const folderId = activeFolderId;
-    if (accountId === null || folderId === null) {
-      loadedFolderId = null;
-      messages = [];
-      loading = false;
-      closeReader();
+    void loadStream(scope, activeFolderId, sort);
+  });
+
+  // Switching the account in the sidebar account card narrows the stream; the first
+  // resolved account does not, so the app opens on the combined inbox.
+  $effect(() => {
+    const id = activeAccountId;
+    if (!primed) {
+      if (id !== null) {
+        primed = true;
+        lastAccountId = id;
+      }
       return;
     }
-    if (folderId !== loadedFolderId) {
-      void loadFolder(folderId);
+    if (id !== lastAccountId) {
+      lastAccountId = id;
+      if (id !== null) {
+        scope = id;
+        activeFolderId = null;
+      }
     }
   });
 
+  // Re-run the active search when the sort order changes.
   $effect(() => {
+    const order = sort;
+    const term = query.trim();
+    if (!searching || !term) return;
+    void (async () => {
+      try {
+        searchHits = await backend.searchMessages(term, order);
+      } catch (err) {
+        error = errorText(err);
+      }
+    })();
+  });
+
+  $effect(() => {
+    const inboxes: SideMenuItem[] = [
+      {
+        id: 'all',
+        label: 'All accounts',
+        sub: 'Every inbox combined',
+        active: scope === 'all'
+      },
+      ...accounts.map((acc) => ({
+        id: `account-${acc.id}`,
+        label: acc.displayName || acc.email,
+        sub: acc.email,
+        active: scope === acc.id
+      }))
+    ];
+
+    const folderSection =
+      typeof scope === 'number' && folders.length > 0
+        ? [
+            {
+              label: 'Folders',
+              items: [
+                {
+                  id: 'folder-all',
+                  label: 'All mail',
+                  sub: 'Inbox and archive',
+                  active: activeFolderId === null
+                },
+                ...folders.map((folder) => ({
+                  id: `folder-${folder.id}`,
+                  label: folder.name,
+                  badge: folder.unread > 0 ? folder.unread : undefined,
+                  active: folder.id === activeFolderId
+                }))
+              ]
+            }
+          ]
+        : [];
+
     sidemenu.current = {
-      title: activeFolder?.name ?? 'Folders',
-      sections: [
-        {
-          items: folders.map((folder) => ({
-            id: String(folder.id),
-            label: folder.name,
-            badge: folder.unread > 0 ? folder.unread : undefined,
-            active: folder.id === activeFolderId
-          }))
-        }
-      ],
+      title: streamTitle,
+      sections: [{ label: 'Inboxes', items: inboxes }, ...folderSection],
       footer: { label: 'Add account' },
-      onselect: (id) => onfolderchange(Number(id)),
+      onselect: (id) => {
+        if (id === 'all') {
+          scope = 'all';
+          activeFolderId = null;
+          return;
+        }
+        if (id === 'folder-all') {
+          activeFolderId = null;
+          return;
+        }
+        if (id.startsWith('folder-')) {
+          activeFolderId = Number(id.slice('folder-'.length));
+          return;
+        }
+        if (id.startsWith('account-')) {
+          const accountId = Number(id.slice('account-'.length));
+          scope = accountId;
+          activeFolderId = null;
+          onaccountchange(accountId);
+        }
+      },
       onfooter: onaddaccount
     };
     return () => {
       sidemenu.current = null;
     };
   });
+
+  async function refreshFolders() {
+    if (typeof scope === 'number') {
+      folders = await backend.listFolders(scope);
+      foldersFor = scope;
+    }
+  }
 
   async function selectMessage(summary: MessageSummary) {
     selectedId = summary.id;
@@ -120,7 +223,7 @@
         const patch = (m: MessageSummary) => (m.id === body.id ? { ...m, isRead: true } : m);
         messages = messages.map(patch);
         searchHits = searchHits.map(patch);
-        onrefreshfolders();
+        void refreshFolders();
       }
     } catch (err) {
       error = errorText(err);
@@ -154,7 +257,7 @@
       const patch = (m: MessageSummary) => (m.id === current.id ? { ...m, isRead: next } : m);
       messages = messages.map(patch);
       searchHits = searchHits.map(patch);
-      onrefreshfolders();
+      void refreshFolders();
     } catch (err) {
       error = errorText(err);
     }
@@ -172,7 +275,7 @@
     searchTimer = setTimeout(() => {
       void (async () => {
         try {
-          searchHits = await backend.searchMessages(term);
+          searchHits = await backend.searchMessages(term, sort);
           searching = true;
         } catch (err) {
           error = errorText(err);
@@ -199,9 +302,9 @@
         <Input
           value={query}
           oninput={(e) => onSearchInput(e.currentTarget.value)}
-          placeholder="Search mail"
+          placeholder="Search all mail"
           class="h-8 pl-8 text-[13px]"
-          aria-label="Search mail"
+          aria-label="Search all mail"
         />
       </div>
       {#if query}
@@ -217,11 +320,19 @@
       {/if}
     </div>
 
-    <div class="flex shrink-0 items-center justify-between px-3.5 py-2 text-[11px] text-muted-foreground">
-      <span class="truncate font-medium">
-        {searching ? 'Search results' : (activeFolder?.name ?? 'Messages')}
-      </span>
-      <span>{shown.length} {shown.length === 1 ? 'message' : 'messages'}</span>
+    <div class="flex shrink-0 items-center gap-2 px-3.5 py-2 text-[11px] text-muted-foreground">
+      <span class="truncate font-medium">{searching ? 'Search results' : streamTitle}</span>
+      <span class="shrink-0">{shown.length}</span>
+      <select
+        value={sort}
+        onchange={(e) => (sort = e.currentTarget.value as MailSort)}
+        class="ml-auto h-7 shrink-0 cursor-pointer rounded-md border border-input bg-transparent px-1.5 text-[11px] outline-none focus-visible:border-ring"
+        aria-label="Sort messages"
+      >
+        <option value="date">Newest</option>
+        <option value="sender">Sender</option>
+        <option value="account">Account</option>
+      </select>
     </div>
 
     <div class="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 pb-1.5" role="listbox" aria-label="Messages">
@@ -233,8 +344,13 @@
         <div class="flex flex-col items-center gap-1 px-6 py-12 text-center">
           <p class="font-display text-[15px] font-medium">{searching ? 'No matches' : 'Nothing here'}</p>
           <p class="text-xs leading-relaxed text-muted-foreground">
-            {searching ? 'Try a different search term.' : 'Messages appear here once this folder has mail.'}
+            {searching ? 'Try a different search term.' : 'Messages appear here once this view has mail.'}
           </p>
+          {#if accounts.length === 0}
+            <Button variant="secondary" size="sm" class="mt-2" onclick={onaddaccount}>
+              <Icon name="plus" size={14} /> Add account
+            </Button>
+          {/if}
         </div>
       {:else}
         {#each shown as m (m.id)}
@@ -269,12 +385,19 @@
                 >
                   {m.fromName ?? m.fromEmail ?? 'Unknown sender'}
                 </span>
-                <time
-                  class="ml-auto shrink-0 text-[11px] text-muted-foreground"
-                  datetime={new Date(m.date * 1000).toISOString()}
-                >
-                  {formatTime(m.date)}
-                </time>
+                <span class="ml-auto flex shrink-0 items-center gap-1.5">
+                  {#if sourceLabel(m)}
+                    <span class="max-w-36 truncate rounded bg-secondary/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                      {sourceLabel(m)}
+                    </span>
+                  {/if}
+                  <time
+                    class="text-[11px] text-muted-foreground"
+                    datetime={new Date(m.date * 1000).toISOString()}
+                  >
+                    {formatTime(m.date)}
+                  </time>
+                </span>
               </div>
               <p
                 class={cn(

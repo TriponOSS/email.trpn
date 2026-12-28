@@ -107,6 +107,10 @@ pub struct MessageSummary {
     pub is_read: bool,
     pub is_starred: bool,
     pub has_attachments: bool,
+    /// Owning account address, so a combined stream can show where mail came from.
+    pub account_email: String,
+    /// Folder the message sits in (useful in the combined stream).
+    pub folder_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

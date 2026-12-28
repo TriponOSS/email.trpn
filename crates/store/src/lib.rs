@@ -14,7 +14,7 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
 }
 
-const SUMMARY_SELECT: &str = "SELECT id, account_id, folder_id, thread_id, from_name, from_email, subject, snippet, date, is_read, is_starred, has_attachments FROM messages";
+const SUMMARY_SELECT: &str = "SELECT m.id, m.account_id, m.folder_id, m.thread_id, m.from_name, m.from_email, m.subject, m.snippet, m.date, m.is_read, m.is_starred, m.has_attachments, a.email, f.name FROM messages m JOIN accounts a ON a.id = m.account_id JOIN folders f ON f.id = m.folder_id";
 
 const MIGRATION_001: &str = r#"
 CREATE TABLE accounts (
@@ -343,8 +343,9 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    pub fn messages(&self, folder_id: i64) -> Result<Vec<MessageSummary>, StoreError> {
-        let sql = format!("{SUMMARY_SELECT} WHERE folder_id = ?1 ORDER BY date DESC, id DESC");
+    pub fn messages(&self, folder_id: i64, sort: &str) -> Result<Vec<MessageSummary>, StoreError> {
+        let order = order_clause(sort);
+        let sql = format!("{SUMMARY_SELECT} WHERE m.folder_id = ?1 ORDER BY {order}");
         let mut stmt = self.conn.prepare(&sql)?;
         let out = stmt
             .query_map(params![folder_id], row_to_summary)?
@@ -352,13 +353,49 @@ impl Store {
         Ok(out)
     }
 
-    pub fn search_messages(&self, query: &str) -> Result<Vec<MessageSummary>, StoreError> {
+    /// Cross-account stream: inbox and archive from every account, optionally one account.
+    pub fn unified_messages(
+        &self,
+        account_id: Option<i64>,
+        sort: &str,
+        limit: i64,
+    ) -> Result<Vec<MessageSummary>, StoreError> {
+        let order = order_clause(sort);
+        let (where_clause, sql) = match account_id {
+            Some(_) => (
+                "WHERE f.role IN ('inbox', 'archive') AND m.account_id = ?1",
+                format!(
+                    "{SUMMARY_SELECT} WHERE f.role IN ('inbox', 'archive') AND m.account_id = ?1 ORDER BY {order} LIMIT {limit}"
+                ),
+            ),
+            None => (
+                "WHERE f.role IN ('inbox', 'archive')",
+                format!(
+                    "{SUMMARY_SELECT} WHERE f.role IN ('inbox', 'archive') ORDER BY {order} LIMIT {limit}"
+                ),
+            ),
+        };
+        let _ = where_clause;
+        let mut stmt = self.conn.prepare(&sql)?;
+        let out = match account_id {
+            Some(id) => stmt
+                .query_map(params![id], row_to_summary)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+            None => stmt
+                .query_map([], row_to_summary)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        };
+        Ok(out)
+    }
+
+    pub fn search_messages(&self, query: &str, sort: &str) -> Result<Vec<MessageSummary>, StoreError> {
         let match_expr = fts_query(query);
         if match_expr.is_empty() {
             return Ok(Vec::new());
         }
+        let order = order_clause(sort);
         let sql = format!(
-            "{SUMMARY_SELECT} WHERE id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?1) ORDER BY date DESC, id DESC"
+            "{SUMMARY_SELECT} WHERE m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?1) ORDER BY {order}"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let out = stmt
@@ -516,6 +553,12 @@ impl Store {
         })
     }
 
+    pub fn delete_account(&self, id: i64) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
     pub fn delete_note(&self, id: i64) -> Result<(), StoreError> {
         self.conn
             .execute("DELETE FROM notes WHERE id = ?1", params![id])?;
@@ -665,7 +708,17 @@ fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageSummary> {
         is_read: row.get::<_, i64>(9)? != 0,
         is_starred: row.get::<_, i64>(10)? != 0,
         has_attachments: row.get::<_, i64>(11)? != 0,
+        account_email: row.get(12)?,
+        folder_name: row.get(13)?,
     })
+}
+
+fn order_clause(sort: &str) -> &'static str {
+    match sort {
+        "sender" => "m.from_name COLLATE NOCASE, m.date DESC",
+        "account" => "a.email COLLATE NOCASE, m.date DESC",
+        _ => "m.date DESC, m.id DESC",
+    }
 }
 
 fn row_to_note(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
@@ -734,10 +787,12 @@ mod tests {
         let folders = store.folders(account.id).unwrap();
         assert_eq!(folders[0].unread, 0);
 
-        let list = store.messages(folder.id).unwrap();
+        let list = store.messages(folder.id, "date").unwrap();
         assert_eq!(list.len(), 1);
         assert!(list[0].is_read);
         assert!(list[0].is_starred);
+        assert_eq!(list[0].account_email, "mara@example.com");
+        assert_eq!(list[0].folder_name, "Inbox");
 
         let body = store.message(msg_id).unwrap().unwrap();
         assert_eq!(body.to, vec!["me@example.com".to_string()]);
@@ -755,12 +810,74 @@ mod tests {
         let id = seed_message(&store, folder.id);
         store.set_starred(id, false).unwrap();
 
-        let hits = store.search_messages("invoice").unwrap();
+        let hits = store.search_messages("invoice", "date").unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, id);
-        assert!(store.search_messages("nonexistentterm").unwrap().is_empty());
+        assert!(store.search_messages("nonexistentterm", "date").unwrap().is_empty());
         // Unbalanced quotes must not error.
-        assert_eq!(store.search_messages("invoice\"").unwrap().len(), 1);
+        assert_eq!(store.search_messages("invoice\"", "date").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn unified_stream_merges_accounts_and_sorts() {
+        let store = Store::open_in_memory().unwrap();
+        let first = store
+            .add_account("one@example.com", "One", "custom", &AccountKind::Imap, None)
+            .unwrap();
+        let second = store
+            .add_account("two@proton.me", "Two", "proton", &AccountKind::ProtonApi, None)
+            .unwrap();
+        let first_inbox = store.add_folder(first.id, "Inbox", &FolderRole::Inbox).unwrap();
+        let first_sent = store.add_folder(first.id, "Sent", &FolderRole::Sent).unwrap();
+        let second_inbox = store.add_folder(second.id, "Inbox", &FolderRole::Inbox).unwrap();
+
+        let mut older = NewMessage {
+            account_id: first.id,
+            folder_id: first_inbox.id,
+            thread_id: None,
+            uid: Some(1),
+            from_name: Some("Zoe"),
+            from_email: Some("zoe@example.com"),
+            to: &["one@example.com"],
+            subject: "Older message",
+            snippet: "first",
+            body_text: Some("first"),
+            body_html: None,
+            date: 1_600_000_000,
+            is_read: true,
+            is_starred: false,
+            has_attachments: false,
+        };
+        store.insert_message(&older).unwrap();
+        older.account_id = second.id;
+        older.folder_id = second_inbox.id;
+        older.uid = Some(7);
+        older.from_name = Some("Ada");
+        older.subject = "Newer message";
+        older.date = 1_700_000_000;
+        store.insert_message(&older).unwrap();
+        // Sent mail stays out of the combined inbox stream.
+        older.folder_id = first_sent.id;
+        older.uid = Some(9);
+        older.subject = "Sent only";
+        store.insert_message(&older).unwrap();
+
+        let all = store.unified_messages(None, "date", 50).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].subject, "Newer message");
+        assert_eq!(all[0].account_email, "two@proton.me");
+        assert_eq!(all[1].account_email, "one@example.com");
+
+        let by_sender = store.unified_messages(None, "sender", 50).unwrap();
+        assert_eq!(by_sender[0].from_name.as_deref(), Some("Ada"));
+
+        let only_first = store.unified_messages(Some(first.id), "date", 50).unwrap();
+        assert_eq!(only_first.len(), 1);
+        assert_eq!(only_first[0].subject, "Older message");
+
+        store.delete_account(second.id).unwrap();
+        assert_eq!(store.unified_messages(None, "date", 50).unwrap().len(), 1);
+        assert!(store.folders(second.id).unwrap().is_empty());
     }
 
     #[test]

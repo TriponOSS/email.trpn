@@ -1,4 +1,7 @@
-export type ViewId = 'mail' | 'calendar' | 'notes' | 'wallets';
+export type ViewId = 'mail' | 'calendar' | 'notes' | 'wallets' | 'settings';
+
+/** Sort order for message streams. */
+export type MailSort = 'date' | 'sender' | 'account';
 
 export type AccountKind = 'imap' | 'protonBridge' | 'protonApi';
 export type ProviderAuth = 'password' | 'appPassword' | 'oauth2';
@@ -52,6 +55,9 @@ export interface MessageSummary {
   isRead: boolean;
   isStarred: boolean;
   hasAttachments: boolean;
+  /** Owning account address, so a combined stream can show where mail came from. */
+  accountEmail: string;
+  folderName: string;
 }
 
 export interface AttachmentMeta {

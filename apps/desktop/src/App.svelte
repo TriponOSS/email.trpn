@@ -6,42 +6,25 @@
   import CalendarView from './lib/CalendarView.svelte';
   import NotesView from './lib/NotesView.svelte';
   import WalletsView from './lib/WalletsView.svelte';
+  import SettingsView from './lib/SettingsView.svelte';
   import AddAccountDialog from './lib/AddAccountDialog.svelte';
   import { backend, demoMode } from './lib/backend';
-  import type { Account, AppInfo, Folder, ProviderPreset, ViewId } from './lib/types';
+  import type { Account, AppInfo, ProviderPreset, ViewId } from './lib/types';
 
   let view = $state<ViewId>('mail');
   let theme = $state<'light' | 'dark'>('dark');
   let appInfo = $state<AppInfo>({ name: 'trpn.mail', version: '0.1.0' });
   let accounts = $state<Account[]>([]);
   let activeAccountId = $state<number | null>(null);
-  let folders = $state<Folder[]>([]);
-  let activeFolderId = $state<number | null>(null);
   let providers = $state<ProviderPreset[]>([]);
   let showAddAccount = $state(false);
-  let loadedFoldersFor = $state<number | null>(null);
 
-  async function loadFolders(accountId: number) {
-    loadedFoldersFor = accountId;
-    const loaded = await backend.listFolders(accountId);
-    if (activeAccountId !== accountId) return;
-    folders = loaded;
-    const preferred = loaded.find((f) => f.role === 'inbox') ?? loaded[0] ?? null;
-    if (activeFolderId === null || !loaded.some((f) => f.id === activeFolderId)) {
-      activeFolderId = preferred?.id ?? null;
+  async function refreshAccounts() {
+    accounts = await backend.listAccounts();
+    if (activeAccountId !== null && !accounts.some((a) => a.id === activeAccountId)) {
+      activeAccountId = accounts[0]?.id ?? null;
     }
   }
-
-  $effect(() => {
-    const id = activeAccountId;
-    if (id === null) {
-      loadedFoldersFor = null;
-      folders = [];
-      activeFolderId = null;
-      return;
-    }
-    if (id !== loadedFoldersFor) void loadFolders(id);
-  });
 
   function applyTheme(next: 'light' | 'dark') {
     theme = next;
@@ -55,7 +38,6 @@
 
   function switchAccount(id: number) {
     activeAccountId = id;
-    activeFolderId = null;
     view = 'mail';
   }
 
@@ -92,7 +74,8 @@
       '1': 'mail',
       '2': 'calendar',
       '3': 'notes',
-      '4': 'wallets'
+      '4': 'wallets',
+      '5': 'settings'
     };
     const onKeydown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
@@ -107,13 +90,7 @@
 </script>
 
 <div class="flex h-dvh overflow-hidden bg-background p-3 text-foreground">
-  <Sidebar
-    {view}
-    {accounts}
-    {activeAccountId}
-    onchange={(next) => (view = next)}
-    onaccountchange={switchAccount}
-  />
+  <Sidebar {accounts} {activeAccountId} onaccountchange={switchAccount} />
 
   <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
     <Topbar
@@ -121,6 +98,7 @@
       demo={demoMode}
       version={appInfo.version}
       {theme}
+      onviewchange={(next) => (view = next)}
       ontheme={() => applyTheme(theme === 'dark' ? 'light' : 'dark')}
     />
 
@@ -129,20 +107,25 @@
         <MailView
           {accounts}
           {activeAccountId}
-          {folders}
-          {activeFolderId}
-          onfolderchange={(id) => (activeFolderId = id)}
+          onaccountchange={switchAccount}
           onaddaccount={() => (showAddAccount = true)}
-          onrefreshfolders={() => {
-            if (activeAccountId !== null) void loadFolders(activeAccountId);
-          }}
         />
       {:else if view === 'calendar'}
         <CalendarView />
       {:else if view === 'notes'}
         <NotesView />
-      {:else}
+      {:else if view === 'wallets'}
         <WalletsView />
+      {:else}
+        <SettingsView
+          {accounts}
+          {activeAccountId}
+          {theme}
+          ontheme={() => applyTheme(theme === 'dark' ? 'light' : 'dark')}
+          onaccountchange={switchAccount}
+          onaddaccount={() => (showAddAccount = true)}
+          onaccountschange={refreshAccounts}
+        />
       {/if}
     </main>
   </div>
@@ -153,7 +136,7 @@
     {providers}
     onclose={() => (showAddAccount = false)}
     oncreated={async (account) => {
-      accounts = await backend.listAccounts();
+      await refreshAccounts();
       switchAccount(account.id);
     }}
   />
