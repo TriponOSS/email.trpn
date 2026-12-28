@@ -231,9 +231,9 @@ fn request_tokens(
         Ok(response) => response
             .into_string()
             .map_err(|error| MailError::Config(format!("token response: {error}")))?,
-        Err(ureq::Error::Status(_, response)) => response
-            .into_string()
-            .unwrap_or_else(|_| String::new()),
+        Err(ureq::Error::Status(_, response)) => {
+            response.into_string().unwrap_or_else(|_| String::new())
+        }
         Err(error) => {
             return Err(MailError::Config(format!(
                 "the provider could not be reached: {error}"
@@ -241,11 +241,15 @@ fn request_tokens(
         }
     };
     let parsed: TokenResponse = serde_json::from_str(&text).map_err(|_| {
-        MailError::Config(format!("unexpected token response from the provider: {text}"))
+        MailError::Config(format!(
+            "unexpected token response from the provider: {text}"
+        ))
     })?;
     if let Some(error) = parsed.error {
         let detail = parsed.error_description.unwrap_or_default();
-        return Err(MailError::Config(format!("{error} {detail}").trim().to_string()));
+        return Err(MailError::Config(
+            format!("{error} {detail}").trim().to_string(),
+        ));
     }
     if parsed.access_token.is_empty() {
         return Err(MailError::Config(
@@ -353,14 +357,19 @@ mod tests {
         assert_eq!(redirect.state.as_deref(), Some("abc123"));
         assert!(redirect.error.is_none());
 
-        let refusal = parse_redirect("/callback?error=access_denied&error_description=User%20denied%20access");
+        let refusal = parse_redirect(
+            "/callback?error=access_denied&error_description=User%20denied%20access",
+        );
         assert_eq!(
             refusal.error.as_deref(),
             Some("access_denied: User denied access")
         );
         assert!(refusal.code.is_none());
 
-        assert_eq!(parse_redirect("code=plain&state=s").code.as_deref(), Some("plain"));
+        assert_eq!(
+            parse_redirect("code=plain&state=s").code.as_deref(),
+            Some("plain")
+        );
         assert_eq!(parse_redirect("").code, None);
     }
 

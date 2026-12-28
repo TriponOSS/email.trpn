@@ -1003,8 +1003,8 @@ pub fn send_raw_message(
             }
         }
     }
-    let envelope = Envelope::new(Some(from), recipients)
-        .map_err(|err| MailError::Config(err.to_string()))?;
+    let envelope =
+        Envelope::new(Some(from), recipients).map_err(|err| MailError::Config(err.to_string()))?;
     smtp_transport(account, credential)?
         .send_raw(&envelope, raw)
         .map_err(|err| MailError::Config(err.to_string()))?;

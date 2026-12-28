@@ -219,9 +219,9 @@ fn oauth_keyring_entry(account_id: i64) -> Result<keyring::Entry, String> {
 /// OAuth tokens stored for an account, when it was signed in with a provider.
 fn stored_tokens(account_id: i64) -> Result<Option<trpn_transport::oauth::OAuthTokens>, String> {
     match oauth_keyring_entry(account_id)?.get_password() {
-        Ok(raw) => serde_json::from_str(&raw)
-            .map(Some)
-            .map_err(|_| "the stored sign-in for this account is unreadable; sign in again".to_string()),
+        Ok(raw) => serde_json::from_str(&raw).map(Some).map_err(|_| {
+            "the stored sign-in for this account is unreadable; sign in again".to_string()
+        }),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(error) => Err(error.to_string()),
     }
@@ -369,7 +369,10 @@ fn open_in_browser(url: &str) -> Result<(), String> {
 }
 
 /// Wait for the provider's redirect on the loopback listener and return the authorization code.
-fn await_redirect(listener: &std::net::TcpListener, expected_state: &str) -> Result<String, String> {
+fn await_redirect(
+    listener: &std::net::TcpListener,
+    expected_state: &str,
+) -> Result<String, String> {
     let (mut stream, _) = listener.accept().map_err(err)?;
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(300)))
@@ -971,7 +974,10 @@ fn list_events(state: State<'_, AppState>) -> Result<Vec<CalendarEvent>, String>
 }
 
 /// Account, collection URL and login for one CalDAV connection.
-fn calendar_connection(store: &Store, account_id: i64) -> Result<(Account, String, String), String> {
+fn calendar_connection(
+    store: &Store,
+    account_id: i64,
+) -> Result<(Account, String, String), String> {
     let account = store
         .account(account_id)
         .map_err(err)?
@@ -1010,7 +1016,13 @@ fn sync_calendars_for(
 }
 
 /// Upload or remove one event on its CalDAV collection, off the UI thread.
-fn spawn_calendar_write(state: &AppState, app: &AppHandle, calendar_id: i64, event_id: i64, delete: bool) {
+fn spawn_calendar_write(
+    state: &AppState,
+    app: &AppHandle,
+    calendar_id: i64,
+    event_id: i64,
+    delete: bool,
+) {
     let store = Arc::clone(&state.store);
     let app = app.clone();
     std::thread::spawn(move || {
@@ -1033,8 +1045,10 @@ fn spawn_calendar_write(state: &AppState, app: &AppHandle, calendar_id: i64, eve
             let username = source.username.clone().unwrap_or_default();
             let store = store.lock().map_err(err)?;
             if delete {
-                trpn_transport::delete_calendar_event(&store, &source, &username, &password, event_id)
-                    .map_err(err)
+                trpn_transport::delete_calendar_event(
+                    &store, &source, &username, &password, event_id,
+                )
+                .map_err(err)
             } else {
                 trpn_transport::push_calendar_event(&store, &source, &username, &password, event_id)
                     .map_err(err)
@@ -1217,7 +1231,10 @@ fn save_event(
 fn delete_event(id: i64, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let calendar_id = {
         let store = state.store.lock().map_err(err)?;
-        let calendar_id = store.stored_event(id).map_err(err)?.map(|event| event.calendar_id);
+        let calendar_id = store
+            .stored_event(id)
+            .map_err(err)?
+            .map(|event| event.calendar_id);
         store.delete_event(id).map_err(err)?;
         calendar_id
     };
@@ -1531,8 +1548,9 @@ fn save_attachment(
             };
             let secret = account_secret(&state, &account)?
                 .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
-            let raw = trpn_transport::fetch_raw(&account, secret.credential(), &mailbox, uid as u32)
-                .map_err(err)?;
+            let raw =
+                trpn_transport::fetch_raw(&account, secret.credential(), &mailbox, uid as u32)
+                    .map_err(err)?;
             let (_, bytes) =
                 trpn_transport::extract_attachment(&raw, &meta.filename).ok_or_else(|| {
                     format!("{} is no longer attached to this message", meta.filename)
@@ -1663,9 +1681,8 @@ fn import_mail(
             .add_folder(account_id, role_label(&role), &role)
             .map_err(err)?,
     };
-    let report =
-        trpn_transport::import_messages(&store, &account, folder.id, content.as_bytes())
-            .map_err(err)?;
+    let report = trpn_transport::import_messages(&store, &account, folder.id, content.as_bytes())
+        .map_err(err)?;
     Ok(report.imported)
 }
 
