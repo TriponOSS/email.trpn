@@ -162,12 +162,12 @@
 
       <div class="mt-3 space-y-2">
         {#if accounts.length === 0}
-          <p class="rounded-lg bg-background/50 px-3 py-6 text-center text-xs text-muted-foreground">
+          <p class="rounded-lg px-3 py-6 text-center text-xs text-muted-foreground">
             No accounts yet. Add Google, Microsoft, Proton, or any IMAP/SMTP provider.
           </p>
         {:else}
           {#each accounts as account (account.id)}
-            <div class="flex items-center gap-3 rounded-lg bg-background/50 p-3">
+            <div class="flex items-center gap-3 rounded-lg p-3">
               <span
                 class="flex size-9 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
                 style:background={avatarTint(account.email)}
@@ -225,7 +225,9 @@
       </p>
       <div class="mt-3 grid gap-2 sm:grid-cols-2">
         {#each providers as preset (preset.id)}
-          <div class={cn('rounded-lg bg-background/50 p-3', preset.experimental && 'ring-1 ring-primary/30 ring-inset')}>
+          <div
+            class={cn('rounded-lg p-3', preset.experimental && 'ring-1 ring-primary/30 ring-inset')}
+          >
             <div class="flex items-center gap-2">
               <p class="truncate text-[13px] font-medium">{preset.label}</p>
               {#if preset.experimental}

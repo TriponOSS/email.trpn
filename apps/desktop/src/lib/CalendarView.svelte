@@ -193,8 +193,8 @@
           <button
             type="button"
             class={cn(
-              'flex min-h-0 cursor-pointer flex-col gap-1 overflow-hidden rounded-lg bg-background/40 p-1.5 text-left transition-colors outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/50',
-              !cell.inMonth && 'bg-transparent text-muted-foreground/50',
+              'flex min-h-0 cursor-pointer flex-col gap-1 overflow-hidden rounded-lg p-1.5 text-left transition-colors outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/50',
+              !cell.inMonth && 'text-muted-foreground/50',
               cell.key === selectedKey && 'bg-accent ring-1 ring-primary/40 ring-inset'
             )}
             onclick={() => (selectedKey = cell.key)}

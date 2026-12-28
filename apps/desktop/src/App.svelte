@@ -108,7 +108,7 @@
       ontheme={() => applyTheme(theme === 'dark' ? 'light' : 'dark')}
     />
 
-    <main class="relative min-h-0 flex-1 overflow-hidden rounded-lg bg-secondary/30 p-2.5">
+    <main class="relative min-h-0 flex-1 overflow-hidden rounded-lg p-2.5">
       {#key view}
         <div
           class="h-full"

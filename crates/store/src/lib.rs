@@ -421,7 +421,11 @@ impl Store {
         Ok(out)
     }
 
-    pub fn search_messages(&self, query: &str, sort: &str) -> Result<Vec<MessageSummary>, StoreError> {
+    pub fn search_messages(
+        &self,
+        query: &str,
+        sort: &str,
+    ) -> Result<Vec<MessageSummary>, StoreError> {
         let match_expr = fts_query(query);
         if match_expr.is_empty() {
             return Ok(Vec::new());
@@ -678,7 +682,6 @@ impl Store {
             location: location.map(str::to_string),
         })
     }
-
 }
 
 fn now_ts() -> i64 {
@@ -720,7 +723,9 @@ fn folder_role_label(role: &FolderRole) -> &'static str {
 }
 
 fn sanitize_roles(roles: Option<Vec<String>>) -> Vec<String> {
-    const KNOWN: [&str; 7] = ["inbox", "sent", "drafts", "archive", "trash", "spam", "custom"];
+    const KNOWN: [&str; 7] = [
+        "inbox", "sent", "drafts", "archive", "trash", "spam", "custom",
+    ];
     let mut out: Vec<String> = roles
         .unwrap_or_else(|| vec!["inbox".to_string(), "archive".to_string()])
         .into_iter()
@@ -848,7 +853,10 @@ mod tests {
         let hits = store.search_messages("invoice", "date").unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, id);
-        assert!(store.search_messages("nonexistentterm", "date").unwrap().is_empty());
+        assert!(store
+            .search_messages("nonexistentterm", "date")
+            .unwrap()
+            .is_empty());
         // Unbalanced quotes must not error.
         assert_eq!(store.search_messages("invoice\"", "date").unwrap().len(), 1);
     }
@@ -968,9 +976,15 @@ mod tests {
         let second = store
             .add_account("two@example.com", "Two", "custom", &AccountKind::Imap, None)
             .unwrap();
-        let inbox_a = store.add_folder(first.id, "Inbox", &FolderRole::Inbox).unwrap();
-        let inbox_b = store.add_folder(second.id, "Inbox", &FolderRole::Inbox).unwrap();
-        let spam = store.add_folder(first.id, "Spam", &FolderRole::Spam).unwrap();
+        let inbox_a = store
+            .add_folder(first.id, "Inbox", &FolderRole::Inbox)
+            .unwrap();
+        let inbox_b = store
+            .add_folder(second.id, "Inbox", &FolderRole::Inbox)
+            .unwrap();
+        let spam = store
+            .add_folder(first.id, "Spam", &FolderRole::Spam)
+            .unwrap();
 
         for (index, folder_id) in [inbox_a.id, inbox_b.id, spam.id].iter().enumerate() {
             let message = NewMessage {
@@ -1010,7 +1024,12 @@ mod tests {
 
         // Unknown roles are ignored instead of reaching SQL.
         let fallback = store
-            .unified_messages(None, Some(vec!["'; DROP TABLE messages; --".to_string()]), "date", 50)
+            .unified_messages(
+                None,
+                Some(vec!["'; DROP TABLE messages; --".to_string()]),
+                "date",
+                50,
+            )
             .unwrap();
         assert_eq!(fallback.len(), 2);
         assert_eq!(store.messages(inbox_a.id, "date").unwrap().len(), 1);

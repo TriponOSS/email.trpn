@@ -515,7 +515,7 @@
           {#if selected.attachments.length > 0}
             <div class="mt-4 flex flex-wrap gap-2">
               {#each selected.attachments as att (att.id)}
-                <span class="inline-flex items-center gap-1.5 rounded-md bg-background/50 px-2.5 py-1.5 text-xs">
+                <span class="inline-flex items-center gap-1.5 rounded-md bg-muted/40 px-2.5 py-1.5 text-xs">
                   <Icon name="attach" size={13} />
                   <span class="max-w-48 truncate">{att.filename}</span>
                   <span class="text-muted-foreground">{formatBytes(att.size)}</span>
