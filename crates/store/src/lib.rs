@@ -917,21 +917,26 @@ mod tests {
         older.subject = "Sent only";
         store.insert_message(&older).unwrap();
 
-        let all = store.unified_messages(None, "date", 50).unwrap();
+        let all = store.unified_messages(None, None, "date", 50).unwrap();
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].subject, "Newer message");
         assert_eq!(all[0].account_email, "two@proton.me");
         assert_eq!(all[1].account_email, "one@example.com");
 
-        let by_sender = store.unified_messages(None, "sender", 50).unwrap();
+        let by_sender = store.unified_messages(None, None, "sender", 50).unwrap();
         assert_eq!(by_sender[0].from_name.as_deref(), Some("Ada"));
 
-        let only_first = store.unified_messages(Some(first.id), "date", 50).unwrap();
+        let only_first = store
+            .unified_messages(Some(first.id), None, "date", 50)
+            .unwrap();
         assert_eq!(only_first.len(), 1);
         assert_eq!(only_first[0].subject, "Older message");
 
         store.delete_account(second.id).unwrap();
-        assert_eq!(store.unified_messages(None, "date", 50).unwrap().len(), 1);
+        assert_eq!(
+            store.unified_messages(None, None, "date", 50).unwrap().len(),
+            1
+        );
         assert!(store.folders(second.id).unwrap().is_empty());
     }
 

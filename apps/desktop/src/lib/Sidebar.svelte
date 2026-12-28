@@ -2,29 +2,9 @@
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
   import { cn } from './cn';
-  import { avatarTint, initials } from './format';
   import { sidemenu } from './sidemenu.svelte';
-  import type { Account } from './types';
 
-  interface Props {
-    accounts: Account[];
-    activeAccountId: number | null;
-    onaccountchange: (id: number) => void;
-  }
-
-  let { accounts, activeAccountId, onaccountchange }: Props = $props();
-
-  let menuOpen = $state(false);
-
-  const activeAccount = $derived(
-    accounts.find((a) => a.id === activeAccountId) ?? accounts[0] ?? null
-  );
   const section = $derived(sidemenu.current);
-
-  function pick(id: number) {
-    menuOpen = false;
-    onaccountchange(id);
-  }
 </script>
 
 <aside
@@ -62,9 +42,7 @@
             aria-current={item.active ? 'true' : undefined}
             class={cn(
               'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60 max-[900px]:justify-center max-[900px]:px-0',
-              item.disabled
-                ? 'cursor-default text-muted-foreground'
-                : 'cursor-pointer',
+              item.disabled ? 'cursor-default text-muted-foreground' : 'cursor-pointer',
               !item.disabled && item.active
                 ? 'bg-accent text-accent-foreground'
                 : !item.disabled && 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
@@ -117,68 +95,4 @@
   {:else}
     <div class="flex-1"></div>
   {/if}
-
-  <div class="relative shrink-0">
-    {#if menuOpen}
-      <div
-        class="absolute bottom-full left-0 z-40 mb-1.5 w-full min-w-44 rounded-lg border border-border/50 bg-popover p-1 shadow-xl shadow-black/40"
-        role="menu"
-        aria-label="Accounts"
-      >
-        {#each accounts as acc (acc.id)}
-          <button
-            type="button"
-            role="menuitemradio"
-            class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent"
-            onclick={() => pick(acc.id)}
-            aria-checked={acc.id === activeAccount?.id}
-          >
-            <span
-              class="flex size-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-white"
-              style:background={avatarTint(acc.email)}
-            >
-              {initials(acc.displayName, acc.email)}
-            </span>
-            <span class="min-w-0 flex-1">
-              <span class="block truncate text-xs font-medium">{acc.displayName || acc.email}</span>
-              <span class="block truncate text-[10px] text-muted-foreground">{acc.email}</span>
-            </span>
-            {#if acc.id === activeAccount?.id}
-              <Icon name="check" size={13} />
-            {/if}
-          </button>
-        {/each}
-        {#if accounts.length === 0}
-          <p class="px-2 py-2 text-xs text-muted-foreground">No accounts yet</p>
-        {/if}
-      </div>
-    {/if}
-
-    <button
-      type="button"
-      class="flex w-full cursor-pointer items-center gap-2.5 rounded-lg p-2 text-left transition-colors hover:bg-accent/50 max-[900px]:justify-center"
-      onclick={() => (menuOpen = !menuOpen)}
-      aria-expanded={menuOpen}
-      aria-haspopup="menu"
-      title="Switch account"
-    >
-      <span
-        class="flex size-8 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
-        style:background={avatarTint(activeAccount?.email ?? 'trpn.mail')}
-      >
-        {initials(activeAccount?.displayName ?? null, activeAccount?.email ?? 'trpn.mail')}
-      </span>
-      <span class="min-w-0 flex-1 max-[900px]:hidden">
-        <span class="block truncate text-[13px] leading-tight font-medium">
-          {activeAccount ? activeAccount.displayName || activeAccount.email : 'No account'}
-        </span>
-        <span class="block truncate text-[11px] text-muted-foreground">
-          {activeAccount?.email ?? 'Add one in Mail'}
-        </span>
-      </span>
-      <span class="text-muted-foreground max-[900px]:hidden">
-        <Icon name="chevronDown" size={14} />
-      </span>
-    </button>
-  </div>
 </aside>

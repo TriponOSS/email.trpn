@@ -96,7 +96,7 @@
 </script>
 
 <div class="flex h-dvh overflow-hidden bg-background p-3 text-foreground">
-  <Sidebar {accounts} {activeAccountId} onaccountchange={switchAccount} />
+  <Sidebar />
 
   <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
     <Topbar

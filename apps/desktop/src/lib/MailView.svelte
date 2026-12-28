@@ -61,16 +61,13 @@
     selected = null;
   }
 
-  function selectScope(value: string) {
-    activeFolderId = null;
+  function selectInbox(value: string) {
     if (value === 'all') {
-      scope = 'all';
+      activeFolderId = null;
       return;
     }
-    const accountId = Number(value);
-    if (Number.isNaN(accountId)) return;
-    scope = accountId;
-    onaccountchange(accountId);
+    const folderId = Number(value);
+    if (!Number.isNaN(folderId)) activeFolderId = folderId;
   }
 
   async function loadStream(scopeValue: 'all' | number, folder: number | null, order: MailSort) {
@@ -338,14 +335,18 @@
       <span class="truncate font-medium">{searching ? 'Search results' : streamTitle}</span>
       <span class="shrink-0">{shown.length}</span>
       <select
-        onchange={(e) => selectScope(e.currentTarget.value)}
+        onchange={(e) => selectInbox(e.currentTarget.value)}
         class="ml-auto h-7 min-w-0 max-w-40 shrink cursor-pointer truncate rounded-md border border-input bg-transparent px-1.5 text-[11px] outline-none focus-visible:border-ring"
-        aria-label="Show mail from"
-        title="Show mail from"
+        aria-label="Inbox"
+        title="Inbox"
       >
-        <option value="all" selected={scope === 'all'}>All accounts</option>
-        {#each accounts as acc (acc.id)}
-          <option value={String(acc.id)} selected={scope === acc.id}>{acc.email}</option>
+        <option value="all" selected={activeFolderId === null}>
+          {scope === 'all' ? 'Inbox + Archive' : 'All mail'}
+        </option>
+        {#each folders as folder (folder.id)}
+          <option value={String(folder.id)} selected={folder.id === activeFolderId}>
+            {folder.unread > 0 ? `${folder.name} (${folder.unread})` : folder.name}
+          </option>
         {/each}
       </select>
       <select
