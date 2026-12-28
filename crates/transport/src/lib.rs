@@ -72,7 +72,7 @@ pub fn sanitize_html(html: &str) -> String {
             "img", "picture", "source", "iframe", "frame", "form", "input", "button", "select",
             "textarea", "svg", "math", "video", "audio", "object", "embed",
         ])
-        .clean_content_tags(["script", "style"])
+        .clean_content_tags(["script", "style"].into())
         .link_rel(Some("noopener noreferrer"))
         .clean(html)
         .to_string()
@@ -308,13 +308,19 @@ pub fn set_flags(
     session.select(mailbox).map_err(imap_err)?;
 
     let uid_set = uid.to_string();
-    let wanted = if seen { "+FLAGS" } else { "-FLAGS" };
+    let seen_query = if seen {
+        "+FLAGS (\\Seen)"
+    } else {
+        "-FLAGS (\\Seen)"
+    };
+    session.uid_store(&uid_set, seen_query).map_err(imap_err)?;
+    let flagged_query = if flagged {
+        "+FLAGS (\\Flagged)"
+    } else {
+        "-FLAGS (\\Flagged)"
+    };
     session
-        .uid_store(&uid_set, wanted, "(\\Seen)")
-        .map_err(imap_err)?;
-    let starred = if flagged { "+FLAGS" } else { "-FLAGS" };
-    session
-        .uid_store(&uid_set, starred, "(\\Flagged)")
+        .uid_store(&uid_set, flagged_query)
         .map_err(imap_err)?;
 
     session.logout().map_err(imap_err)?;
