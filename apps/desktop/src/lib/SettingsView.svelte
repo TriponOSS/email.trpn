@@ -1,7 +1,20 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { backend } from './backend';
-  import type { Account, AppInfo, ProviderPreset } from './types';
+  import { backend, SETTING_SYNC_INTERVAL, onOutboxEvent } from './backend';
+  import type {
+    Account,
+    AppInfo,
+    ProviderPreset,
+    Rule,
+    RuleAction,
+    RuleField,
+    RuleInput,
+    RuleOperator,
+    Contact,
+    ContactInput,
+    Signature,
+    SignatureInput
+  } from './types';
   import { avatarTint, initials } from './format';
   import { sidemenu, type SideMenu } from './sidemenu.svelte';
   import { cn } from './cn';
@@ -9,6 +22,8 @@
   import Button from './components/ui/Button.svelte';
   import Badge from './components/ui/Badge.svelte';
   import Input from './components/ui/Input.svelte';
+  import Select from './components/ui/Select.svelte';
+  import Textarea from './components/ui/Textarea.svelte';
   import ProviderLogo, { hasProviderLogo } from './ProviderLogo.svelte';
 
   interface Props {
@@ -31,11 +46,15 @@
     onaccountschange
   }: Props = $props();
 
-  type Category = 'appearance' | 'accounts' | 'about';
+  type Category = 'appearance' | 'accounts' | 'rules' | 'contacts' | 'signatures' | 'sync' | 'about';
 
   const categories: Array<{ id: Category; label: string; icon: string }> = [
     { id: 'appearance', label: 'Appearance', icon: 'sun' },
     { id: 'accounts', label: 'Accounts', icon: 'mail' },
+    { id: 'rules', label: 'Rules', icon: 'check' },
+    { id: 'contacts', label: 'Contacts', icon: 'note' },
+    { id: 'signatures', label: 'Signatures', icon: 'compose' },
+    { id: 'sync', label: 'Sync', icon: 'refresh' },
     { id: 'about', label: 'About', icon: 'shield' }
   ];
 
@@ -48,6 +67,285 @@
   let error = $state<string | null>(null);
 
   const protonAccounts = $derived(accounts.filter((account) => account.kind === 'protonApi'));
+  const accountOptions = $derived(
+    accounts.map((account) => ({ value: String(account.id), label: account.displayName || account.email }))
+  );
+
+  function describe(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  // Rules
+  const ruleFields: Array<{ value: RuleField; label: string }> = [
+    { value: 'from', label: 'From' },
+    { value: 'to', label: 'To' },
+    { value: 'subject', label: 'Subject' },
+    { value: 'body', label: 'Body' }
+  ];
+  const ruleOperators: Array<{ value: RuleOperator; label: string }> = [
+    { value: 'contains', label: 'contains' },
+    { value: 'equals', label: 'equals' },
+    { value: 'startsWith', label: 'starts with' },
+    { value: 'endsWith', label: 'ends with' }
+  ];
+  const ruleActions: Array<{ value: RuleAction; label: string }> = [
+    { value: 'moveToRole', label: 'Move to folder' },
+    { value: 'star', label: 'Star' },
+    { value: 'markRead', label: 'Mark read' },
+    { value: 'delete', label: 'Delete' }
+  ];
+  const roleOptions = ['inbox', 'sent', 'drafts', 'archive', 'trash', 'spam'].map((role) => ({
+    value: role,
+    label: role.charAt(0).toUpperCase() + role.slice(1)
+  }));
+
+  let rules = $state<Rule[]>([]);
+  let ruleForm = $state<RuleInput | null>(null);
+  let ruleResult = $state<string | null>(null);
+
+  function ruleSummary(rule: Rule): string {
+    const operator = ruleOperators.find((entry) => entry.value === rule.operator)?.label ?? rule.operator;
+    const action =
+      rule.action === 'moveToRole'
+        ? `move to ${(rule.actionValue ?? 'folder').charAt(0).toUpperCase()}${(rule.actionValue ?? 'folder').slice(1)}`
+        : (ruleActions.find((entry) => entry.value === rule.action)?.label ?? rule.action).toLowerCase();
+    return `${rule.field} ${operator} ${rule.value} → ${action}`;
+  }
+
+  function patchRule<K extends keyof RuleInput>(key: K, value: RuleInput[K]) {
+    if (ruleForm) ruleForm[key] = value;
+  }
+
+  async function loadRules() {
+    error = null;
+    try {
+      rules = await backend.listRules();
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  function newRule() {
+    ruleForm = {
+      id: null,
+      name: '',
+      enabled: true,
+      field: 'from',
+      operator: 'contains',
+      value: '',
+      action: 'moveToRole',
+      actionValue: 'archive',
+      position: rules.length
+    };
+  }
+
+  function editRule(rule: Rule) {
+    ruleForm = { ...rule };
+  }
+
+  async function saveRule() {
+    if (!ruleForm) return;
+    error = null;
+    try {
+      await backend.saveRule(ruleForm);
+      ruleForm = null;
+      await loadRules();
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function removeRule(id: number) {
+    error = null;
+    try {
+      await backend.deleteRule(id);
+      await loadRules();
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function toggleRule(rule: Rule) {
+    error = null;
+    try {
+      await backend.saveRule({ ...rule, enabled: !rule.enabled });
+      await loadRules();
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function runRules() {
+    error = null;
+    ruleResult = null;
+    try {
+      const count = await backend.runRules();
+      ruleResult = count === 1 ? '1 cached message matched.' : `${count} cached messages matched.`;
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  // Contacts
+  let contacts = $state<Contact[]>([]);
+  let contactQuery = $state('');
+  let contactForm = $state<ContactInput | null>(null);
+  let contactTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function patchContact<K extends keyof ContactInput>(key: K, value: ContactInput[K]) {
+    if (contactForm) contactForm[key] = value;
+  }
+
+  async function loadContacts(query: string) {
+    error = null;
+    try {
+      const trimmed = query.trim();
+      contacts = trimmed ? await backend.searchContacts(trimmed) : await backend.listContacts();
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  function onContactQuery(next: string) {
+    contactQuery = next;
+    clearTimeout(contactTimer);
+    contactTimer = setTimeout(() => void loadContacts(next), 200);
+  }
+
+  function newContact() {
+    contactForm = { id: null, name: '', email: '', organization: null, notes: null };
+  }
+
+  function editContact(contact: Contact) {
+    contactForm = { ...contact };
+  }
+
+  async function saveContact() {
+    if (!contactForm) return;
+    error = null;
+    try {
+      await backend.saveContact(contactForm);
+      contactForm = null;
+      await loadContacts(contactQuery);
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function removeContact(id: number) {
+    error = null;
+    try {
+      await backend.deleteContact(id);
+      await loadContacts(contactQuery);
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  // Signatures
+  let signatures = $state<Signature[]>([]);
+  let signatureForm = $state<SignatureInput | null>(null);
+
+  function patchSignature<K extends keyof SignatureInput>(key: K, value: SignatureInput[K]) {
+    if (signatureForm) signatureForm[key] = value;
+  }
+
+  function signaturePreview(body: string): string {
+    const line = body
+      .split('\n')
+      .map((entry) => entry.trim())
+      .find((entry) => entry.length > 0);
+    if (!line) return '';
+    return line.length > 80 ? `${line.slice(0, 80)}…` : line;
+  }
+
+  async function loadSignatures() {
+    error = null;
+    try {
+      signatures = await backend.listSignatures();
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  function newSignature() {
+    signatureForm = { id: null, accountId: null, name: '', body: '', isDefault: false };
+  }
+
+  function editSignature(signature: Signature) {
+    signatureForm = { ...signature };
+  }
+
+  async function saveSignature() {
+    if (!signatureForm) return;
+    error = null;
+    try {
+      await backend.saveSignature(signatureForm);
+      signatureForm = null;
+      await loadSignatures();
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function removeSignature(id: number) {
+    error = null;
+    try {
+      await backend.deleteSignature(id);
+      await loadSignatures();
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  // Sync
+  let syncInterval = $state('10');
+  let pending = $state(0);
+  let syncStatus = $state<string | null>(null);
+
+  async function loadSync() {
+    error = null;
+    try {
+      const raw = await backend.getSetting(SETTING_SYNC_INTERVAL);
+      syncInterval = raw ?? '10';
+      pending = await backend.pendingOutbox();
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function saveSyncInterval() {
+    error = null;
+    const minutes = Math.max(0, Math.floor(Number(syncInterval) || 0));
+    syncInterval = String(minutes);
+    try {
+      await backend.setSetting(SETTING_SYNC_INTERVAL, syncInterval);
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function syncNow() {
+    error = null;
+    syncStatus = null;
+    try {
+      await backend.startSync(null);
+      syncStatus = 'Sync started.';
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function sendQueued() {
+    error = null;
+    syncStatus = null;
+    try {
+      await backend.flushOutbox();
+      syncStatus = 'Sending queued mail.';
+    } catch (err) {
+      error = describe(err);
+    }
+  }
 
   function providerLabel(id: string): string {
     return providers.find((p) => p.id === id)?.label ?? id;
@@ -116,8 +414,23 @@
     };
   });
 
+  $effect(() => {
+    const active = category;
+    if (active === 'rules') {
+      void loadRules();
+    } else if (active === 'contacts') {
+      contactQuery = '';
+      void loadContacts('');
+    } else if (active === 'signatures') {
+      void loadSignatures();
+    } else if (active === 'sync') {
+      void loadSync();
+    }
+  });
+
   onMount(() => {
     let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
     void (async () => {
       try {
         const [provs, appInfo] = await Promise.all([backend.listProviders(), backend.appInfo()]);
@@ -128,8 +441,16 @@
         if (!cancelled) error = err instanceof Error ? err.message : String(err);
       }
     })();
+    void onOutboxEvent((event) => {
+      pending = event.pending;
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unsubscribe = fn;
+    });
     return () => {
       cancelled = true;
+      clearTimeout(contactTimer);
+      unsubscribe?.();
     };
   });
 </script>
@@ -329,6 +650,366 @@
           </div>
         {/each}
       </div>
+    </section>
+  {:else if category === 'rules'}
+    <section class="pt-1">
+      <div class="flex items-start gap-3">
+        <div class="min-w-0">
+          <h2 class="font-display text-base font-semibold tracking-tight">Rules</h2>
+          <p class="mt-1 text-xs text-muted-foreground">
+            Rules file incoming mail that matches a condition.
+          </p>
+        </div>
+        <div class="ml-auto flex shrink-0 items-center gap-2">
+          <Button variant="ghost" size="sm" onclick={() => void runRules()}>Run rules now</Button>
+          <Button variant="secondary" size="sm" onclick={newRule}>
+            <Icon name="plus" size={14} /> Add rule
+          </Button>
+        </div>
+      </div>
+
+      {#if ruleResult}
+        <p class="mt-3 text-xs text-muted-foreground">{ruleResult}</p>
+      {/if}
+
+      {#if ruleForm}
+        <div class="mt-3 grid gap-2 border-t border-border/60 pt-3">
+          <div class="grid gap-2 sm:grid-cols-2">
+            <Input
+              placeholder="Rule name"
+              value={ruleForm.name}
+              oninput={(e) => patchRule('name', e.currentTarget.value)}
+            />
+            <Input
+              placeholder="Value to match"
+              value={ruleForm.value}
+              oninput={(e) => patchRule('value', e.currentTarget.value)}
+            />
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <Select
+              value={ruleForm.field}
+              options={ruleFields}
+              onchange={(value) => patchRule('field', value as RuleField)}
+              ariaLabel="Field"
+              class="w-32"
+            />
+            <Select
+              value={ruleForm.operator}
+              options={ruleOperators}
+              onchange={(value) => patchRule('operator', value as RuleOperator)}
+              ariaLabel="Operator"
+              class="w-32"
+            />
+            <Select
+              value={ruleForm.action}
+              options={ruleActions}
+              onchange={(value) => patchRule('action', value as RuleAction)}
+              ariaLabel="Action"
+              class="w-40"
+            />
+            {#if ruleForm.action === 'moveToRole'}
+              <Select
+                value={ruleForm.actionValue ?? 'archive'}
+                options={roleOptions}
+                onchange={(value) => patchRule('actionValue', value)}
+                ariaLabel="Folder"
+                class="w-32"
+              />
+            {/if}
+          </div>
+          <div class="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onclick={() => (ruleForm = null)}>Cancel</Button>
+            <Button
+              size="sm"
+              onclick={() => void saveRule()}
+              disabled={!ruleForm.name.trim() || !ruleForm.value.trim()}
+            >
+              Save
+            </Button>
+          </div>
+        </div>
+      {/if}
+
+      <div class="mt-3 divide-y divide-border/50">
+        {#if rules.length === 0}
+          <p class="py-6 text-center text-xs text-muted-foreground">
+            No rules yet. Add one to file incoming mail automatically.
+          </p>
+        {:else}
+          {#each rules as rule (rule.id)}
+            <div class="flex items-center gap-3 py-3">
+              <input
+                type="checkbox"
+                class="size-4 shrink-0 cursor-pointer accent-primary"
+                checked={rule.enabled}
+                onchange={() => void toggleRule(rule)}
+                aria-label="Enable rule"
+              />
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-[13px] font-medium">{rule.name}</p>
+                <p class="truncate text-[11px] text-muted-foreground">{ruleSummary(rule)}</p>
+              </div>
+              <div class="flex shrink-0 items-center gap-1">
+                <Button variant="ghost" size="sm" onclick={() => editRule(rule)}>Edit</Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  class="hover:text-destructive"
+                  onclick={() => void removeRule(rule.id)}
+                  aria-label="Delete rule"
+                  title="Delete rule"
+                >
+                  <Icon name="trash" size={14} />
+                </Button>
+              </div>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    </section>
+  {:else if category === 'contacts'}
+    <section class="pt-1">
+      <div class="flex items-start gap-3">
+        <div class="min-w-0">
+          <h2 class="font-display text-base font-semibold tracking-tight">Contacts</h2>
+          <p class="mt-1 text-xs text-muted-foreground">
+            Saved people appear in composer autocomplete.
+          </p>
+        </div>
+        <Button variant="secondary" size="sm" class="ml-auto shrink-0" onclick={newContact}>
+          <Icon name="plus" size={14} /> Add contact
+        </Button>
+      </div>
+
+      <div class="relative mt-3">
+        <span class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground">
+          <Icon name="search" size={14} />
+        </span>
+        <Input
+          placeholder="Search contacts"
+          value={contactQuery}
+          oninput={(e) => onContactQuery(e.currentTarget.value)}
+          class="pl-8"
+        />
+      </div>
+
+      {#if contactForm}
+        <div class="mt-3 grid gap-2 border-t border-border/60 pt-3">
+          <div class="grid gap-2 sm:grid-cols-2">
+            <Input
+              placeholder="Name"
+              value={contactForm.name}
+              oninput={(e) => patchContact('name', e.currentTarget.value)}
+            />
+            <Input
+              placeholder="Email"
+              value={contactForm.email}
+              oninput={(e) => patchContact('email', e.currentTarget.value)}
+            />
+          </div>
+          <Input
+            placeholder="Organization"
+            value={contactForm.organization ?? ''}
+            oninput={(e) => patchContact('organization', e.currentTarget.value || null)}
+          />
+          <Textarea
+            placeholder="Notes"
+            class="min-h-16"
+            value={contactForm.notes ?? ''}
+            oninput={(e) => patchContact('notes', e.currentTarget.value || null)}
+          ></Textarea>
+          <div class="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onclick={() => (contactForm = null)}>Cancel</Button>
+            <Button
+              size="sm"
+              onclick={() => void saveContact()}
+              disabled={!contactForm.name.trim() || !contactForm.email.trim()}
+            >
+              Save
+            </Button>
+          </div>
+        </div>
+      {/if}
+
+      <div class="mt-3 divide-y divide-border/50">
+        {#if contacts.length === 0}
+          <p class="py-6 text-center text-xs text-muted-foreground">
+            {contactQuery.trim() ? 'No contacts match that search.' : 'No contacts yet.'}
+          </p>
+        {:else}
+          {#each contacts as contact (contact.id)}
+            <div class="flex items-center gap-3 py-3">
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-[13px] font-medium">{contact.name || contact.email}</p>
+                <p class="truncate text-[11px] text-muted-foreground">
+                  {contact.email}{#if contact.organization} · {contact.organization}{/if}
+                </p>
+              </div>
+              <div class="flex shrink-0 items-center gap-1">
+                <Button variant="ghost" size="sm" onclick={() => editContact(contact)}>Edit</Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  class="hover:text-destructive"
+                  onclick={() => void removeContact(contact.id)}
+                  aria-label="Delete contact"
+                  title="Delete contact"
+                >
+                  <Icon name="trash" size={14} />
+                </Button>
+              </div>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    </section>
+  {:else if category === 'signatures'}
+    <section class="pt-1">
+      <div class="flex items-start gap-3">
+        <div class="min-w-0">
+          <h2 class="font-display text-base font-semibold tracking-tight">Signatures</h2>
+          <p class="mt-1 text-xs text-muted-foreground">
+            Signatures are appended when writing a message.
+          </p>
+        </div>
+        <Button variant="secondary" size="sm" class="ml-auto shrink-0" onclick={newSignature}>
+          <Icon name="plus" size={14} /> Add signature
+        </Button>
+      </div>
+
+      {#if signatureForm}
+        <div class="mt-3 grid gap-2 border-t border-border/60 pt-3">
+          <div class="grid gap-2 sm:grid-cols-2">
+            <Input
+              placeholder="Name"
+              value={signatureForm.name}
+              oninput={(e) => patchSignature('name', e.currentTarget.value)}
+            />
+            <Select
+              value={signatureForm.accountId == null ? '' : String(signatureForm.accountId)}
+              options={[{ value: '', label: 'All accounts' }, ...accountOptions]}
+              onchange={(value) => patchSignature('accountId', value ? Number(value) : null)}
+              ariaLabel="Applies to"
+              class="w-full"
+            />
+          </div>
+          <Textarea
+            placeholder="Signature body"
+            class="min-h-20"
+            value={signatureForm.body}
+            oninput={(e) => patchSignature('body', e.currentTarget.value)}
+          ></Textarea>
+          <label class="flex items-center gap-2 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              class="size-4 cursor-pointer accent-primary"
+              checked={signatureForm.isDefault}
+              onchange={(e) => patchSignature('isDefault', e.currentTarget.checked)}
+            />
+            Use as default signature
+          </label>
+          <div class="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onclick={() => (signatureForm = null)}>Cancel</Button>
+            <Button size="sm" onclick={() => void saveSignature()} disabled={!signatureForm.name.trim()}>
+              Save
+            </Button>
+          </div>
+        </div>
+      {/if}
+
+      <div class="mt-3 divide-y divide-border/50">
+        {#if signatures.length === 0}
+          <p class="py-6 text-center text-xs text-muted-foreground">No signatures yet.</p>
+        {:else}
+          {#each signatures as signature (signature.id)}
+            <div class="flex items-center gap-3 py-3">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <p class="truncate text-[13px] font-medium">{signature.name}</p>
+                  {#if signature.isDefault}
+                    <Badge variant="accent">Default</Badge>
+                  {/if}
+                </div>
+                <p class="truncate text-[11px] text-muted-foreground">
+                  {signaturePreview(signature.body) || 'Empty'}
+                </p>
+              </div>
+              <div class="flex shrink-0 items-center gap-1">
+                <Button variant="ghost" size="sm" onclick={() => editSignature(signature)}>Edit</Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  class="hover:text-destructive"
+                  onclick={() => void removeSignature(signature.id)}
+                  aria-label="Delete signature"
+                  title="Delete signature"
+                >
+                  <Icon name="trash" size={14} />
+                </Button>
+              </div>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    </section>
+  {:else if category === 'sync'}
+    <section class="pt-1">
+      <h2 class="font-display text-base font-semibold tracking-tight">Sync</h2>
+      <p class="mt-1 text-xs text-muted-foreground">How often mail is checked, in minutes.</p>
+      <div class="mt-3 flex items-center gap-2">
+        <Input
+          type="number"
+          min="0"
+          step="1"
+          class="w-24"
+          value={syncInterval}
+          oninput={(e) => (syncInterval = e.currentTarget.value)}
+          onchange={() => void saveSyncInterval()}
+        />
+        <span class="text-xs text-muted-foreground">minutes between checks</span>
+      </div>
+      <p class="mt-2 text-xs text-muted-foreground">Set 0 to turn background sync off.</p>
+
+      <div class="mt-4 h-px bg-border/60" aria-hidden="true"></div>
+
+      <div class="mt-4 flex items-center gap-3">
+        <div class="min-w-0 flex-1">
+          <p class="text-[13px] font-medium">Check all accounts now</p>
+          <p class="mt-0.5 text-[11px] text-muted-foreground">Fetches new mail immediately.</p>
+        </div>
+        <Button variant="secondary" size="sm" class="shrink-0" onclick={() => void syncNow()}>
+          Sync now
+        </Button>
+      </div>
+
+      <div class="mt-4 h-px bg-border/60" aria-hidden="true"></div>
+
+      <div class="mt-4 flex items-center gap-3">
+        <div class="min-w-0 flex-1">
+          <p class="text-[13px] font-medium">Queued mail</p>
+          <p class="mt-0.5 text-[11px] text-muted-foreground">
+            {pending === 0
+              ? 'Nothing waiting to send.'
+              : pending === 1
+                ? '1 message waiting to send.'
+                : `${pending} messages waiting to send.`}
+          </p>
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          class="shrink-0"
+          onclick={() => void sendQueued()}
+          disabled={pending === 0}
+        >
+          Send queued mail now
+        </Button>
+      </div>
+
+      {#if syncStatus}
+        <p class="mt-3 text-xs text-muted-foreground">{syncStatus}</p>
+      {/if}
     </section>
   {:else}
     <section class="pt-1">

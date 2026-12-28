@@ -135,9 +135,112 @@ export interface CalendarEvent {
   endsAt: number;
   allDay: boolean;
   location: string | null;
+  description: string | null;
+  /** Minutes before the start to remind, when the event asks for one. */
+  reminderMinutes: number | null;
+  /** iCalendar UID, present for anything that came from or goes to a server. */
+  uid: string | null;
+  rrule: string | null;
+}
+
+/** A calendar collection: local, or a CalDAV collection on a server. */
+export interface CalendarSource {
+  id: number;
+  accountId: number | null;
+  name: string;
+  color: string;
+  url: string | null;
+  username: string | null;
+  syncToken: string | null;
+}
+
+export interface CalendarEventInput {
+  id: number | null;
+  calendarId: number;
+  uid: string | null;
+  summary: string;
+  location: string | null;
+  description: string | null;
+  /** Unix seconds. */
+  startsAt: number;
+  /** Unix seconds. */
+  endsAt: number;
+  allDay: boolean;
+  rrule: string | null;
+  reminderMinutes: number | null;
+}
+
+export interface ConnectCalendarInput {
+  accountId: number;
+  url: string;
+  username: string | null;
+  password: string;
 }
 
 export interface AppInfo {
   name: string;
   version: string;
+}
+
+/** Which part of an incoming message a rule looks at. */
+export type RuleField = 'from' | 'to' | 'subject' | 'body';
+export type RuleOperator = 'contains' | 'equals' | 'startsWith' | 'endsWith';
+/** What a matching rule does. */
+export type RuleAction = 'moveToRole' | 'star' | 'markRead' | 'delete';
+
+export interface Rule {
+  id: number;
+  name: string;
+  enabled: boolean;
+  field: RuleField;
+  operator: RuleOperator;
+  value: string;
+  action: RuleAction;
+  /** Folder role for `moveToRole` rules, ignored otherwise. */
+  actionValue: string | null;
+  position: number;
+}
+
+export interface RuleInput {
+  id: number | null;
+  name: string;
+  enabled: boolean;
+  field: RuleField;
+  operator: RuleOperator;
+  value: string;
+  action: RuleAction;
+  actionValue: string | null;
+  position: number;
+}
+
+export interface Contact {
+  id: number;
+  name: string;
+  email: string;
+  organization: string | null;
+  notes: string | null;
+}
+
+export interface ContactInput {
+  id: number | null;
+  name: string;
+  email: string;
+  organization: string | null;
+  notes: string | null;
+}
+
+export interface Signature {
+  id: number;
+  accountId: number | null;
+  name: string;
+  body: string;
+  isDefault: boolean;
+}
+
+export interface SignatureInput {
+  id: number | null;
+  accountId: number | null;
+  name: string;
+  body: string;
+  isDefault: boolean;
 }

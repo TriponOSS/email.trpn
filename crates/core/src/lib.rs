@@ -204,6 +204,45 @@ pub struct CalendarEvent {
     pub ends_at: i64,
     pub all_day: bool,
     pub location: Option<String>,
+    pub description: Option<String>,
+    /// Minutes before the start to remind, when the event asks for one.
+    pub reminder_minutes: Option<i64>,
+    /// iCalendar UID, present for anything that came from or goes to a server.
+    pub uid: Option<String>,
+    pub rrule: Option<String>,
+}
+
+/// A calendar collection: local, or a CalDAV collection on a server.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarSource {
+    pub id: i64,
+    pub account_id: Option<i64>,
+    pub name: String,
+    pub color: String,
+    pub url: Option<String>,
+    pub username: Option<String>,
+    /// Server sync token, when the collection reports one.
+    pub sync_token: Option<String>,
+}
+
+/// Payload for creating or updating an event.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarEventInput {
+    pub id: Option<i64>,
+    pub calendar_id: i64,
+    pub uid: Option<String>,
+    pub summary: String,
+    pub location: Option<String>,
+    pub description: Option<String>,
+    /// Unix seconds.
+    pub starts_at: i64,
+    /// Unix seconds.
+    pub ends_at: i64,
+    pub all_day: bool,
+    pub rrule: Option<String>,
+    pub reminder_minutes: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

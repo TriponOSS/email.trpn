@@ -229,7 +229,69 @@ export function createBrowserBackend(): Backend {
       throw new Error(NO_STORE);
     },
     listCalendars: async () => [],
-    listEvents: async () => []
+    listEvents: async () => [],
+    threadMessages: async () => [],
+    listRules: async () => [],
+    saveRule: async () => {
+      throw new Error(NO_STORE);
+    },
+    deleteRule: async () => {
+      throw new Error(NO_STORE);
+    },
+    runRules: async () => {
+      throw new Error(NO_STORE);
+    },
+    listContacts: async () => [],
+    searchContacts: async () => [],
+    saveContact: async () => {
+      throw new Error(NO_STORE);
+    },
+    deleteContact: async () => {
+      throw new Error(NO_STORE);
+    },
+    addressBook: async () => [],
+    listSignatures: async () => [],
+    saveSignature: async () => {
+      throw new Error(NO_STORE);
+    },
+    deleteSignature: async () => {
+      throw new Error(NO_STORE);
+    },
+    getSetting: async () => null,
+    setSetting: async () => {
+      throw new Error(NO_STORE);
+    },
+    pendingOutbox: async () => 0,
+    flushOutbox: async () => {
+      throw new Error(NO_STORE);
+    },
+    saveAttachment: async () => {
+      throw new Error(NO_STORE);
+    },
+    listCalendarSources: async () => [],
+    removeCalendar: async () => {
+      throw new Error(NO_STORE);
+    },
+    connectCalendar: async () => {
+      throw new Error(NO_STORE);
+    },
+    disconnectCalendar: async () => {
+      throw new Error(NO_STORE);
+    },
+    startCalendarSync: async () => {
+      throw new Error(NO_STORE);
+    },
+    eventsBetween: async () => [],
+    saveEvent: async () => {
+      throw new Error(NO_STORE);
+    },
+    deleteEvent: async () => {
+      throw new Error(NO_STORE);
+    },
+    messageInvite: async () => null,
+    importInvite: async () => {
+      throw new Error(NO_STORE);
+    }
   };
 }
 

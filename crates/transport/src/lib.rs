@@ -1,6 +1,10 @@
+pub mod caldav;
+pub mod ics;
+
+use mail_parser::MimeHeaders;
 use serde::{Deserialize, Serialize};
 
-use trpn_core::{Account, FolderRole};
+use trpn_core::{Account, CalendarEventInput, CalendarSource, FolderRole};
 use trpn_store::{NewAttachment, NewMessage, Store, StoreError};
 
 #[derive(Debug, thiserror::Error)]
@@ -72,6 +76,8 @@ pub struct ParsedMessage {
     pub is_read: bool,
     pub is_starred: bool,
     pub attachments: Vec<ParsedAttachment>,
+    /// Raw `text/calendar` part, kept so the reader can offer to add the invite to a calendar.
+    pub invite: Option<String>,
 }
 
 /// Strip scripts, frames, form controls, and remote images from a mail HTML part.
@@ -131,7 +137,18 @@ pub fn parse_message(raw: &[u8], flags: &[String]) -> Option<ParsedMessage> {
         is_read: read,
         is_starred: starred,
         attachments: attachment_parts(&parsed),
+        invite: invite_part(&parsed),
     })
+}
+
+/// The `text/calendar` payload of a message, when it carries a meeting invitation.
+fn invite_part(parsed: &mail_parser::Message<'_>) -> Option<String> {
+    parsed
+        .attachments()
+        .into_iter()
+        .find(|part| mime_for_part(part) == "text/calendar")
+        .map(|part| String::from_utf8_lossy(part.contents()).to_string())
+        .filter(|payload| payload.contains("BEGIN:VEVENT"))
 }
 
 /// Attachment metadata for every attachment part in a parsed message.
@@ -308,6 +325,7 @@ pub fn sync_account(
                         is_read: parsed.is_read,
                         is_starred: parsed.is_starred,
                         has_attachments: !parsed.attachments.is_empty(),
+                        calendar_invite: parsed.invite.as_deref(),
                     })?;
                     for part in &parsed.attachments {
                         store.insert_attachment(&NewAttachment {
@@ -329,6 +347,170 @@ pub fn sync_account(
 
     session.logout().map_err(imap_err)?;
     Ok(report)
+}
+
+/// What one calendar sync pass changed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarSyncReport {
+    pub calendars: usize,
+    pub events: usize,
+    pub removed: usize,
+}
+
+/// How far either side of today a calendar sync asks for events.
+const CALENDAR_PAST_DAYS: i64 = 365;
+const CALENDAR_FUTURE_DAYS: i64 = 730;
+
+fn trailing_slash(value: &str) -> String {
+    if value.ends_with('/') {
+        value.to_string()
+    } else {
+        format!("{value}/")
+    }
+}
+
+/// Pull every CalDAV collection reachable from an account's calendar URL into the store.
+pub fn sync_calendars(
+    store: &Store,
+    account: &Account,
+    url: &str,
+    username: &str,
+    password: &str,
+) -> Result<CalendarSyncReport, MailError> {
+    let mut report = CalendarSyncReport::default();
+    let now = now_ts();
+    let start = now - CALENDAR_PAST_DAYS * 86_400;
+    let end = now + CALENDAR_FUTURE_DAYS * 86_400;
+
+    for calendar in caldav::discover(url, username, password)? {
+        let color = calendar
+            .color
+            .as_deref()
+            .map(normalize_color)
+            .unwrap_or_else(|| "#3b82f6".to_string());
+        let stored = store.add_calendar_source(
+            Some(account.id),
+            &calendar.name,
+            &color,
+            &calendar.href,
+            Some(username),
+        )?;
+        let resources = caldav::fetch_events(&calendar.href, username, password, start, end)?;
+        let mut live: Vec<String> = Vec::new();
+        for resource in &resources {
+            live.push(resource.href.clone());
+            for event in ics::parse_events(&resource.data) {
+                store.upsert_dav_event(
+                    stored.id,
+                    &resource.href,
+                    resource.etag.as_deref(),
+                    &CalendarEventInput {
+                        id: None,
+                        calendar_id: stored.id,
+                        uid: Some(event.uid),
+                        summary: event.summary,
+                        location: event.location,
+                        description: event.description,
+                        starts_at: event.starts_at,
+                        ends_at: event.ends_at,
+                        all_day: event.all_day,
+                        rrule: event.rrule,
+                        reminder_minutes: event.reminder_minutes,
+                    },
+                    Some(&resource.data),
+                )?;
+                report.events += 1;
+            }
+        }
+        for id in store.stale_event_ids(stored.id, &live)? {
+            store.delete_event(id)?;
+            report.removed += 1;
+        }
+        report.calendars += 1;
+    }
+    Ok(report)
+}
+
+/// CalDAV servers return colours as `#RRGGBBAA`; the UI stores `#RRGGBB`.
+fn normalize_color(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.len() == 9 && trimmed.starts_with('#') {
+        return trimmed[..7].to_string();
+    }
+    if trimmed.starts_with('#') && (trimmed.len() == 4 || trimmed.len() == 7) {
+        return trimmed.to_string();
+    }
+    "#3b82f6".to_string()
+}
+
+/// Upload one event to its collection, creating it or replacing the stored copy.
+pub fn push_calendar_event(
+    store: &Store,
+    source: &CalendarSource,
+    username: &str,
+    password: &str,
+    event_id: i64,
+) -> Result<(), MailError> {
+    let Some(collection) = source.url.as_deref() else {
+        return Ok(());
+    };
+    let event = store
+        .event(event_id)?
+        .ok_or_else(|| MailError::Config(format!("unknown event {event_id}")))?;
+    let stored = store.stored_event(event_id)?;
+    let uid = stored
+        .as_ref()
+        .and_then(|stored| stored.uid.clone())
+        .or_else(|| event.uid.clone())
+        .unwrap_or_else(|| format!("trpn-{event_id}@trpn.mail"));
+    let payload = ics::build_event(&ics::IcsEvent {
+        uid: uid.clone(),
+        summary: event.summary.clone(),
+        description: event.description.clone(),
+        location: event.location.clone(),
+        starts_at: event.starts_at,
+        ends_at: event.ends_at,
+        all_day: event.all_day,
+        rrule: event.rrule.clone(),
+        reminder_minutes: event.reminder_minutes,
+    });
+    let href = stored
+        .as_ref()
+        .and_then(|stored| stored.href.clone())
+        .unwrap_or_else(|| {
+            format!(
+                "{}{}.ics",
+                trailing_slash(collection),
+                uid.replace(['/', '\\', ' ', ':'], "-")
+            )
+        });
+    let etag = stored.as_ref().and_then(|stored| stored.etag.clone());
+    let new_etag = caldav::put_event(&href, username, password, &payload, etag.as_deref())?;
+    store
+        .set_event_href(event_id, &href, new_etag.as_deref())
+        .map_err(|error| MailError::Config(error.to_string()))?;
+    Ok(())
+}
+
+/// Remove one event from its collection.
+pub fn delete_calendar_event(
+    store: &Store,
+    source: &CalendarSource,
+    username: &str,
+    password: &str,
+    event_id: i64,
+) -> Result<(), MailError> {
+    if source.url.is_none() {
+        return Ok(());
+    }
+    let Some(stored) = store.stored_event(event_id)? else {
+        return Ok(());
+    };
+    let Some(href) = stored.href else {
+        return Ok(());
+    };
+    caldav::delete_resource(&href, username, password, stored.etag.as_deref())
 }
 
 /// Read flags for the newest cached messages so reads and stars made elsewhere show up here.
@@ -364,7 +546,7 @@ fn refresh_flags(session: &mut Session, store: &Store, folder_id: i64) -> Result
 
 /// Move one message into another mailbox on the server.
 ///
-/// IMAP MOVE (RFC 6851) is not universal, so this copies, flags `\Deleted`, then expunges.
+/// Uses IMAP MOVE (RFC 6851) where the server advertises it, and copy-then-expunge otherwise.
 pub fn move_message(
     account: &Account,
     password: &str,
@@ -374,13 +556,17 @@ pub fn move_message(
 ) -> Result<(), MailError> {
     let mut session = open_session(account, password)?;
     session.select(mailbox).map_err(imap_err)?;
+    if session.uid_mv(uid_set(uid), target_mailbox).is_ok() {
+        session.logout().map_err(imap_err)?;
+        return Ok(());
+    }
     session
         .uid_copy(uid_set(uid), target_mailbox)
         .map_err(imap_err)?;
     session
         .uid_store(uid_set(uid), "+FLAGS (\\Deleted)")
         .map_err(imap_err)?;
-    session.expunge().map_err(imap_err)?;
+    session.uid_expunge(uid_set(uid)).map_err(imap_err)?;
     session.logout().map_err(imap_err)?;
     Ok(())
 }
@@ -397,25 +583,34 @@ pub fn delete_message(
     session
         .uid_store(uid_set(uid), "+FLAGS (\\Deleted)")
         .map_err(imap_err)?;
-    session.expunge().map_err(imap_err)?;
+    // UIDPLUS expunges only the message we just flagged, so a parallel client keeps its own.
+    if session.uid_expunge(uid_set(uid)).is_err() {
+        session.expunge().map_err(imap_err)?;
+    }
     session.logout().map_err(imap_err)?;
     Ok(())
 }
 
 /// Append a raw RFC822 message to a mailbox, creating it when the server has no such folder.
+///
+/// The copy is appended `\Seen`, so a Sent copy does not surface as unread anywhere else.
 pub fn append_message(
     account: &Account,
     password: &str,
     mailbox: &str,
     raw: &[u8],
-    seen: bool,
 ) -> Result<(), MailError> {
-    let flags = if seen { Some("(\\Seen)") } else { None };
+    use imap::types::Flag;
+
     let mut session = open_session(account, password)?;
-    if session.append(mailbox, flags, None, raw).is_err() {
+    let flags = [Flag::Seen];
+    if session
+        .append_with_flags(mailbox, raw, &flags)
+        .is_err()
+    {
         session.create(mailbox).map_err(imap_err)?;
         session
-            .append(mailbox, flags, None, raw)
+            .append_with_flags(mailbox, raw, &flags)
             .map_err(imap_err)?;
     }
     session.logout().map_err(imap_err)?;

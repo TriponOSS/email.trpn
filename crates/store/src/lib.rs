@@ -2,13 +2,16 @@ use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use trpn_core::{
-    Account, AccountKind, AttachmentMeta, CalendarEvent, CalendarInfo, DraftInput, Folder,
-    FolderRole, MessageBody, MessageSummary, Note, NoteInput,
+    Account, AccountKind, AttachmentMeta, DraftInput, Folder, FolderRole, MessageBody,
+    MessageSummary, Note, NoteInput,
 };
 
+mod calendar;
 mod people;
 mod rules;
 mod settings;
+
+pub use calendar::StoredEvent;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -250,6 +253,15 @@ CREATE TABLE signatures (
 CREATE INDEX idx_signatures_account ON signatures(account_id);
 "#;
 
+const MIGRATION_003: &str = r#"
+ALTER TABLE calendars ADD COLUMN account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE;
+ALTER TABLE events ADD COLUMN dav_href TEXT;
+ALTER TABLE events ADD COLUMN dav_etag TEXT;
+ALTER TABLE messages ADD COLUMN calendar_invite TEXT;
+
+CREATE INDEX idx_events_calendar_start ON events(calendar_id, starts_at);
+"#;
+
 pub use settings::OutboxItem;
 
 /// Row payload for inserting attachment metadata discovered while parsing a message.
@@ -285,6 +297,8 @@ pub struct NewMessage<'a> {
     pub is_read: bool,
     pub is_starred: bool,
     pub has_attachments: bool,
+    /// Raw `text/calendar` invitation carried by the message, when it has one.
+    pub calendar_invite: Option<&'a str>,
 }
 
 pub struct Store {
@@ -322,6 +336,10 @@ impl Store {
         if version < 2 {
             self.conn.execute_batch(MIGRATION_002)?;
             self.conn.pragma_update(None, "user_version", 2)?;
+        }
+        if version < 3 {
+            self.conn.execute_batch(MIGRATION_003)?;
+            self.conn.pragma_update(None, "user_version", 3)?;
         }
         Ok(())
     }
@@ -447,8 +465,9 @@ impl Store {
         let to_json = serde_json::to_string(msg.to)?;
         self.conn.execute(
             "INSERT INTO messages (account_id, folder_id, thread_id, uid, from_name, from_email,
-                to_addrs, subject, snippet, body_text, body_html, date, is_read, is_starred, has_attachments)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                to_addrs, subject, snippet, body_text, body_html, date, is_read, is_starred,
+                has_attachments, calendar_invite)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 msg.account_id,
                 msg.folder_id,
@@ -465,6 +484,7 @@ impl Store {
                 msg.is_read as i64,
                 msg.is_starred as i64,
                 msg.has_attachments as i64,
+                msg.calendar_invite,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -1142,86 +1162,6 @@ impl Store {
         Ok(())
     }
 
-    // ---- calendar ----
-
-    pub fn calendars(&self) -> Result<Vec<CalendarInfo>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, name, color, source FROM calendars ORDER BY id")?;
-        let out = stmt
-            .query_map([], |row| {
-                Ok(CalendarInfo {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    color: row.get(2)?,
-                    source: row.get(3)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(out)
-    }
-
-    pub fn add_calendar(
-        &self,
-        name: &str,
-        color: &str,
-        source: &str,
-    ) -> Result<CalendarInfo, StoreError> {
-        self.conn.execute(
-            "INSERT INTO calendars (name, color, source) VALUES (?1, ?2, ?3)",
-            params![name, color, source],
-        )?;
-        Ok(CalendarInfo {
-            id: self.conn.last_insert_rowid(),
-            name: name.to_string(),
-            color: color.to_string(),
-            source: source.to_string(),
-        })
-    }
-
-    pub fn events(&self) -> Result<Vec<CalendarEvent>, StoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, calendar_id, summary, starts_at, ends_at, all_day, location FROM events ORDER BY starts_at, id",
-        )?;
-        let out = stmt
-            .query_map([], |row| {
-                Ok(CalendarEvent {
-                    id: row.get(0)?,
-                    calendar_id: row.get(1)?,
-                    summary: row.get(2)?,
-                    starts_at: row.get(3)?,
-                    ends_at: row.get(4)?,
-                    all_day: row.get::<_, i64>(5)? != 0,
-                    location: row.get(6)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(out)
-    }
-
-    pub fn add_event(
-        &self,
-        calendar_id: i64,
-        summary: &str,
-        starts_at: i64,
-        ends_at: i64,
-        all_day: bool,
-        location: Option<&str>,
-    ) -> Result<CalendarEvent, StoreError> {
-        self.conn.execute(
-            "INSERT INTO events (calendar_id, summary, starts_at, ends_at, all_day, location) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![calendar_id, summary, starts_at, ends_at, all_day as i64, location],
-        )?;
-        Ok(CalendarEvent {
-            id: self.conn.last_insert_rowid(),
-            calendar_id,
-            summary: summary.to_string(),
-            starts_at,
-            ends_at,
-            all_day,
-            location: location.map(str::to_string),
-        })
-    }
 }
 
 fn now_ts() -> i64 {
@@ -1347,6 +1287,7 @@ mod tests {
                 is_read: false,
                 is_starred: true,
                 has_attachments: true,
+                calendar_invite: None,
             })
             .unwrap()
     }
@@ -1477,6 +1418,7 @@ mod tests {
             is_read: true,
             is_starred: false,
             has_attachments: false,
+            calendar_invite: None,
         };
         store.insert_message(&older).unwrap();
         older.account_id = second.id;
@@ -1699,6 +1641,7 @@ mod tests {
                 is_read: false,
                 is_starred: false,
                 has_attachments: false,
+                calendar_invite: None,
             };
             store.insert_message(&message).unwrap();
         }
@@ -1731,22 +1674,120 @@ mod tests {
         assert_eq!(store.messages(inbox_a.id, "date").unwrap().len(), 1);
     }
 
+    fn event_input(calendar_id: i64, summary: &str) -> CalendarEventInput {
+        CalendarEventInput {
+            id: None,
+            calendar_id,
+            uid: None,
+            summary: summary.to_string(),
+            location: None,
+            description: None,
+            starts_at: 1_700_000_000,
+            ends_at: 1_700_003_600,
+            all_day: false,
+            rrule: None,
+            reminder_minutes: None,
+        }
+    }
+
     #[test]
     fn calendar_events_roundtrip() {
         let store = Store::open_in_memory().unwrap();
         let calendar = store.add_calendar("Work", "#e07a3a", "local").unwrap();
         let event = store
-            .add_event(
-                calendar.id,
-                "Design review",
-                1_700_000_000,
-                1_700_003_600,
-                false,
-                Some("Room 2"),
-            )
+            .save_event(&CalendarEventInput {
+                uid: Some("design-review@trpn.mail".to_string()),
+                location: Some("Room 2".to_string()),
+                description: Some("Colours, typography, spacing".to_string()),
+                reminder_minutes: Some(15),
+                ..event_input(calendar.id, "Design review")
+            })
             .unwrap();
         let events = store.events().unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].id, event.id);
+        assert_eq!(events[0].reminder_minutes, Some(15));
+        assert_eq!(
+            store
+                .events_between(1_699_999_000, 1_700_000_000)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(store
+            .events_between(1_700_100_000, 1_700_200_000)
+            .unwrap()
+            .is_empty());
+
+        // An update keeps the row and the UID.
+        let updated = store
+            .save_event(&CalendarEventInput {
+                id: Some(event.id),
+                summary: "Design review (moved)".to_string(),
+                starts_at: 1_700_003_600,
+                ends_at: 1_700_007_200,
+                ..event_input(calendar.id, "")
+            })
+            .unwrap();
+        assert_eq!(updated.id, event.id);
+        assert_eq!(store.events().unwrap().len(), 1);
+
+        assert!(store.save_event(&event_input(calendar.id, "   ")).is_err());
+
+        store.delete_event(event.id).unwrap();
+        assert!(store.events().unwrap().is_empty());
+    }
+
+    #[test]
+    fn caldav_events_upsert_on_href_and_uid() {
+        let store = Store::open_in_memory().unwrap();
+        let calendar = store.add_calendar("Work", "#3b82f6", "local").unwrap();
+        let input = CalendarEventInput {
+            uid: Some("standup@trpn.mail".to_string()),
+            rrule: Some("FREQ=DAILY".to_string()),
+            ..event_input(calendar.id, "Standup")
+        };
+        let href = "https://dav.example.com/cal/standup.ics";
+        let id = store
+            .upsert_dav_event(calendar.id, href, Some("\"v1\""), &input, Some("BEGIN:VEVENT"))
+            .unwrap();
+
+        // The same href pulled again updates in place instead of duplicating.
+        let again = store
+            .upsert_dav_event(
+                calendar.id,
+                href,
+                Some("\"v2\""),
+                &CalendarEventInput {
+                    summary: "Standup (renamed)".to_string(),
+                    ..input.clone()
+                },
+                Some("BEGIN:VEVENT"),
+            )
+            .unwrap();
+        assert_eq!(again, id);
+        assert_eq!(store.events().unwrap().len(), 1);
+        assert_eq!(store.events().unwrap()[0].summary, "Standup (renamed)");
+
+        let stored = store.stored_event(id).unwrap().unwrap();
+        assert_eq!(stored.href.as_deref(), Some(href));
+        assert_eq!(stored.etag.as_deref(), Some("\"v2\""));
+
+        // A moved event is matched by UID even when its href changed.
+        store
+            .upsert_dav_event(
+                calendar.id,
+                "https://dav.example.com/cal/standup-2.ics",
+                None,
+                &input,
+                None,
+            )
+            .unwrap();
+        assert_eq!(store.events().unwrap().len(), 1);
+
+        let stale = store
+            .stale_event_ids(calendar.id, &["https://dav.example.com/cal/other.ics".to_string()])
+            .unwrap();
+        assert_eq!(stale, vec![id]);
     }
 }

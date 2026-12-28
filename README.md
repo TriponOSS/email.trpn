@@ -86,11 +86,13 @@ apps/desktop/
 | Milestone | Scope | State |
 | --- | --- | --- |
 | **M0** Shell | Tauri + Rust core, SQLite store, LavUIX/shape UI, provider catalogue, CI pipeline | ✅ shipped |
-| **M1** Mail engine | IMAP/SMTP transport, credentials, folder + message sync, send, outbox retry | 🔄 IMAP sync, keyring credentials, server config and the Sync button landed; SMTP send next |
-| **M2** Power mail | OAuth2 for Google/Microsoft, IDLE push, rules, threads, FTS search UI | planned |
-| **M3** Calendar & notes | CalDAV sync, ICS import/export, invites from mail, reminders | planned |
+| **M1** Mail engine | IMAP/SMTP transport, credentials, folder + message sync, send, outbox retry | ✅ incremental sync, flag read-back, server-side move/delete, Sent APPEND, threaded cache, attachments, outbox with backoff, rules |
+| **M2** Power mail | OAuth2 for Google/Microsoft, IDLE push, conversation UI, FTS search UI | 🔄 threads, reader conversations, search and rules landed; OAuth2 and IDLE pending |
+| **M3** Calendar & notes | CalDAV sync, ICS import/export, invites from mail, reminders | 🔄 discovery, pull, push, ICS read/write, invite import and the month grid landed; OS notifications pending |
 | **M4** Proton | Free-plan adapter through Proton's open-source crypto libraries | planned |
 | **M5** Packaging | Signed AppImage/deb/rpm, Windows and macOS bundles, auto-update | planned |
+| **M6** Power features | Command palette, tray + OS notifications, mbox/eml/Thunderbird import, saved searches, per-account schedules | planned |
+| **M7** Ecosystem | CardDAV contacts, JMAP provider, plugin hooks, localisation, accessibility pass, portable mode | planned |
 
 ## Development
 

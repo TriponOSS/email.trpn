@@ -4,9 +4,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use trpn_core::{
-    provider_by_id, provider_presets, Account, AppInfo, CalendarEvent, CalendarInfo, Contact,
-    ContactInput, DraftInput, Folder, FolderRole, MessageBody, MessageSummary, Note, NoteInput,
-    ProviderPreset, Rule, RuleInput, Signature, SignatureInput,
+    provider_by_id, provider_presets, Account, AppInfo, CalendarEvent, CalendarEventInput,
+    CalendarInfo, CalendarSource, Contact, ContactInput, DraftInput, Folder, FolderRole,
+    MessageBody, MessageSummary, Note, NoteInput, ProviderPreset, Rule, RuleInput, Signature,
+    SignatureInput,
 };
 use trpn_store::Store;
 
@@ -17,6 +18,7 @@ const SEND_EVENT: &str = "trpn://send";
 const CHECK_EVENT: &str = "trpn://check";
 const ATTACHMENT_EVENT: &str = "trpn://attachment";
 const OUTBOX_EVENT: &str = "trpn://outbox";
+const CALENDAR_EVENT: &str = "trpn://calendar";
 
 /// How often the background worker looks for queued mail and due sync passes.
 const WORKER_TICK_SECONDS: u64 = 45;
@@ -93,6 +95,31 @@ struct OutboxEvent {
     pending: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CalendarSyncEvent {
+    account_id: Option<i64>,
+    calendars: usize,
+    events: usize,
+    error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectCalendarInput {
+    account_id: i64,
+    url: String,
+    username: Option<String>,
+    password: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportInviteInput {
+    message_id: i64,
+    calendar_id: i64,
+}
+
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
@@ -123,6 +150,18 @@ fn role_label(role: &FolderRole) -> &'static str {
 
 fn keyring_entry(account_id: i64) -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, &format!("account-{account_id}")).map_err(err)
+}
+
+fn calendar_keyring_entry(account_id: i64) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, &format!("calendar-{account_id}")).map_err(err)
+}
+
+fn stored_calendar_password(account_id: i64) -> Result<Option<String>, String> {
+    match calendar_keyring_entry(account_id)?.get_password() {
+        Ok(password) => Ok(Some(password)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn stored_password(account_id: i64) -> Result<Option<String>, String> {
@@ -443,7 +482,7 @@ fn deliver_message(
         };
         if let Some(mailbox) = mailbox {
             let raw = trpn_transport::message_bytes(&built);
-            let _ = trpn_transport::append_message(account, &password, &mailbox, &raw, true);
+            let _ = trpn_transport::append_message(account, &password, &mailbox, &raw);
         }
     }
     Ok(())
@@ -670,6 +709,307 @@ fn list_calendars(state: State<'_, AppState>) -> Result<Vec<CalendarInfo>, Strin
 fn list_events(state: State<'_, AppState>) -> Result<Vec<CalendarEvent>, String> {
     let store = state.store.lock().map_err(err)?;
     store.events().map_err(err)
+}
+
+/// Account, collection URL and login for one CalDAV connection.
+fn calendar_connection(store: &Store, account_id: i64) -> Result<(Account, String, String), String> {
+    let account = store
+        .account(account_id)
+        .map_err(err)?
+        .ok_or_else(|| format!("unknown account {account_id}"))?;
+    let calendar = store
+        .calendar_sources()
+        .map_err(err)?
+        .into_iter()
+        .find(|calendar| calendar.account_id == Some(account_id) && calendar.url.is_some())
+        .ok_or_else(|| format!("no calendar is connected for {}", account.email))?;
+    let url = calendar
+        .url
+        .clone()
+        .ok_or_else(|| "this calendar has no server address".to_string())?;
+    let username = calendar
+        .username
+        .clone()
+        .filter(|username| !username.is_empty())
+        .unwrap_or_else(|| account.email.clone());
+    Ok((account, url, username))
+}
+
+/// Pull one account's CalDAV collections into the store.
+fn sync_calendars_for(
+    state: &AppState,
+    account_id: i64,
+) -> Result<trpn_transport::CalendarSyncReport, String> {
+    let (account, url, username) = {
+        let store = state.store.lock().map_err(err)?;
+        calendar_connection(&store, account_id)?
+    };
+    let password = stored_calendar_password(account_id)?
+        .ok_or_else(|| format!("no calendar password stored for {}", account.email))?;
+    let store = state.store.lock().map_err(err)?;
+    trpn_transport::sync_calendars(&store, &account, &url, &username, &password).map_err(err)
+}
+
+/// Upload or remove one event on its CalDAV collection, off the UI thread.
+fn spawn_calendar_write(state: &AppState, app: &AppHandle, calendar_id: i64, event_id: i64, delete: bool) {
+    let store = Arc::clone(&state.store);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let outcome = (|| -> Result<(), String> {
+            let source = {
+                let store = store.lock().map_err(err)?;
+                store
+                    .calendar_source(calendar_id)
+                    .map_err(err)?
+                    .ok_or_else(|| format!("unknown calendar {calendar_id}"))?
+            };
+            let Some(account_id) = source.account_id else {
+                return Ok(());
+            };
+            if source.url.is_none() {
+                return Ok(());
+            }
+            let password = stored_calendar_password(account_id)?
+                .ok_or_else(|| "no calendar password stored".to_string())?;
+            let username = source.username.clone().unwrap_or_default();
+            let store = store.lock().map_err(err)?;
+            if delete {
+                trpn_transport::delete_calendar_event(&store, &source, &username, &password, event_id)
+                    .map_err(err)
+            } else {
+                trpn_transport::push_calendar_event(&store, &source, &username, &password, event_id)
+                    .map_err(err)
+            }
+        })();
+        if let Err(error) = outcome {
+            let _ = app.emit(
+                CALENDAR_EVENT,
+                CalendarSyncEvent {
+                    account_id: None,
+                    calendars: 0,
+                    events: 0,
+                    error: Some(error),
+                },
+            );
+        }
+    });
+}
+
+#[tauri::command]
+fn list_calendar_sources(state: State<'_, AppState>) -> Result<Vec<CalendarSource>, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.calendar_sources().map_err(err)
+}
+
+#[tauri::command]
+fn remove_calendar(id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    let store = state.store.lock().map_err(err)?;
+    store.remove_calendar(id).map_err(err)
+}
+
+/// Connect an account to a CalDAV server and remember the credential in the OS keyring.
+#[tauri::command]
+fn connect_calendar(
+    input: ConnectCalendarInput,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let url = input.url.trim().to_string();
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("a calendar address must start with http:// or https://".to_string());
+    }
+    let account = {
+        let store = state.store.lock().map_err(err)?;
+        store
+            .account(input.account_id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown account {}", input.account_id))?
+    };
+    let username = input
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|username| !username.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| account.email.clone());
+    calendar_keyring_entry(account.id)?
+        .set_password(&input.password)
+        .map_err(err)?;
+
+    let account_id = account.id;
+    let store = Arc::clone(&state.store);
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let state = AppState { store };
+        let outcome = (|| -> Result<trpn_transport::CalendarSyncReport, String> {
+            let store = state.store.lock().map_err(err)?;
+            trpn_transport::sync_calendars(&store, &account, &url, &username, &input.password)
+                .map_err(err)
+        })();
+        let payload = match outcome {
+            Ok(report) => CalendarSyncEvent {
+                account_id: Some(account_id),
+                calendars: report.calendars,
+                events: report.events,
+                error: None,
+            },
+            Err(error) => CalendarSyncEvent {
+                account_id: Some(account_id),
+                calendars: 0,
+                events: 0,
+                error: Some(error),
+            },
+        };
+        let _ = handle.emit(CALENDAR_EVENT, payload);
+    });
+    Ok(())
+}
+
+/// Forget an account's calendar credential and drop its collections.
+#[tauri::command]
+fn disconnect_calendar(account_id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    match calendar_keyring_entry(account_id)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let store = state.store.lock().map_err(err)?;
+    for calendar in store.calendar_sources().map_err(err)? {
+        if calendar.account_id == Some(account_id) {
+            store.remove_calendar(calendar.id).map_err(err)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refresh every connected calendar on a worker thread; progress arrives as `trpn://calendar`.
+#[tauri::command]
+fn start_calendar_sync(
+    account_id: Option<i64>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<i64>, String> {
+    let account_ids: Vec<i64> = {
+        let store = state.store.lock().map_err(err)?;
+        match account_id {
+            Some(id) => vec![id],
+            None => store
+                .calendar_sources()
+                .map_err(err)?
+                .into_iter()
+                .filter_map(|calendar| calendar.account_id)
+                .collect(),
+        }
+    };
+    let mut queued: Vec<i64> = account_ids.clone();
+    queued.sort_unstable();
+    queued.dedup();
+
+    for id in queued.iter().copied() {
+        let store = Arc::clone(&state.store);
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            let state = AppState { store };
+            let payload = match sync_calendars_for(&state, id) {
+                Ok(report) => CalendarSyncEvent {
+                    account_id: Some(id),
+                    calendars: report.calendars,
+                    events: report.events,
+                    error: None,
+                },
+                Err(error) => CalendarSyncEvent {
+                    account_id: Some(id),
+                    calendars: 0,
+                    events: 0,
+                    error: Some(error),
+                },
+            };
+            let _ = handle.emit(CALENDAR_EVENT, payload);
+        });
+    }
+    Ok(queued)
+}
+
+#[tauri::command]
+fn events_between(
+    start: i64,
+    end: i64,
+    state: State<'_, AppState>,
+) -> Result<Vec<CalendarEvent>, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.events_between(start, end).map_err(err)
+}
+
+/// Save an event locally, then mirror it into its collection when that collection is on a server.
+#[tauri::command]
+fn save_event(
+    input: CalendarEventInput,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CalendarEvent, String> {
+    let event = {
+        let store = state.store.lock().map_err(err)?;
+        store.save_event(&input).map_err(err)?
+    };
+    spawn_calendar_write(state.inner(), &app, event.calendar_id, event.id, false);
+    Ok(event)
+}
+
+#[tauri::command]
+fn delete_event(id: i64, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let calendar_id = {
+        let store = state.store.lock().map_err(err)?;
+        let calendar_id = store.stored_event(id).map_err(err)?.map(|event| event.calendar_id);
+        store.delete_event(id).map_err(err)?;
+        calendar_id
+    };
+    if let Some(calendar_id) = calendar_id {
+        spawn_calendar_write(state.inner(), &app, calendar_id, id, true);
+    }
+    Ok(())
+}
+
+/// The invitation a message carries, so the reader can offer to add it to a calendar.
+#[tauri::command]
+fn message_invite(id: i64, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.message_invite(id).map_err(err)
+}
+
+/// Add a message's invitation to a calendar, creating or updating the matching event.
+#[tauri::command]
+fn import_invite(
+    input: ImportInviteInput,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CalendarEvent, String> {
+    let event = {
+        let store = state.store.lock().map_err(err)?;
+        let ics = store
+            .message_invite(input.message_id)
+            .map_err(err)?
+            .ok_or_else(|| "this message has no calendar invitation".to_string())?;
+        let invite = trpn_transport::ics::parse_events(&ics)
+            .into_iter()
+            .next()
+            .ok_or_else(|| "the invitation has no event in it".to_string())?;
+        store
+            .save_event(&CalendarEventInput {
+                id: None,
+                calendar_id: input.calendar_id,
+                uid: Some(invite.uid),
+                summary: invite.summary,
+                location: invite.location,
+                description: invite.description,
+                starts_at: invite.starts_at,
+                ends_at: invite.ends_at,
+                all_day: invite.all_day,
+                rrule: invite.rrule,
+                reminder_minutes: invite.reminder_minutes,
+            })
+            .map_err(err)?
+    };
+    spawn_calendar_write(state.inner(), &app, event.calendar_id, event.id, false);
+    Ok(event)
 }
 
 #[tauri::command]
@@ -933,13 +1273,8 @@ fn flush_outbox(state: &AppState, app: &AppHandle) {
                     sent_mailbox(&store, account.id)?
                 };
                 if let Some(mailbox) = mailbox {
-                    let _ = trpn_transport::append_message(
-                        &account,
-                        &password,
-                        &mailbox,
-                        &item.raw_mime,
-                        true,
-                    );
+                    let _ =
+                        trpn_transport::append_message(&account, &password, &mailbox, &item.raw_mime);
                 }
             }
             Ok(())
@@ -990,6 +1325,42 @@ fn scheduled_sync(state: &AppState, app: &AppHandle) {
         let _ = store.set_setting(SETTING_LAST_SYNC, &now.to_string());
     }
     let _ = start_sync_for(state, app, None);
+    let _ = start_calendar_sync_all(state, app);
+}
+
+/// Refresh every connected calendar from the background worker.
+fn start_calendar_sync_all(state: &AppState, app: &AppHandle) -> Result<Vec<i64>, String> {
+    let account_ids: Vec<i64> = {
+        let store = state.store.lock().map_err(err)?;
+        store
+            .calendar_sources()
+            .map_err(err)?
+            .into_iter()
+            .filter_map(|calendar| calendar.account_id)
+            .collect()
+    };
+    let mut queued = account_ids;
+    queued.sort_unstable();
+    queued.dedup();
+    for id in queued.iter().copied() {
+        let store = Arc::clone(&state.store);
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            let state = AppState { store };
+            if let Ok(report) = sync_calendars_for(&state, id) {
+                let _ = handle.emit(
+                    CALENDAR_EVENT,
+                    CalendarSyncEvent {
+                        account_id: Some(id),
+                        calendars: report.calendars,
+                        events: report.events,
+                        error: None,
+                    },
+                );
+            }
+        });
+    }
+    Ok(queued)
 }
 
 fn read_setting(state: &AppState, key: &str) -> Option<String> {
@@ -1049,6 +1420,16 @@ pub fn run() {
             save_contact,
             delete_contact,
             address_book,
+            list_calendar_sources,
+            remove_calendar,
+            connect_calendar,
+            disconnect_calendar,
+            start_calendar_sync,
+            events_between,
+            save_event,
+            delete_event,
+            message_invite,
+            import_invite,
             list_signatures,
             save_signature,
             delete_signature,

@@ -4,7 +4,12 @@ import type {
   Account,
   AppInfo,
   CalendarEvent,
+  CalendarEventInput,
   CalendarInfo,
+  CalendarSource,
+  ConnectCalendarInput,
+  Contact,
+  ContactInput,
   DraftInput,
   Folder,
   FolderRole,
@@ -13,9 +18,17 @@ import type {
   Note,
   NoteInput,
   MailSort,
-  ProviderPreset
+  ProviderPreset,
+  Rule,
+  RuleInput,
+  Signature,
+  SignatureInput
 } from './types';
 import { createBrowserBackend } from './browserBackend';
+
+/** Setting keys shared with the Rust side. */
+export const SETTING_SYNC_INTERVAL = 'sync.intervalMinutes';
+export const SETTING_SIGNATURE_ID = 'compose.signatureId';
 
 export interface AddAccountInput {
   email: string;
@@ -67,9 +80,31 @@ export interface CheckResultEvent {
   error: string | null;
 }
 
+export interface AttachmentEvent {
+  id: number;
+  path: string | null;
+  error: string | null;
+}
+
+export interface OutboxEvent {
+  id: number;
+  error: string | null;
+  pending: number;
+}
+
+export interface CalendarSyncEvent {
+  accountId: number | null;
+  calendars: number;
+  events: number;
+  error: string | null;
+}
+
 const SYNC_EVENT = 'trpn://sync';
 const SEND_EVENT = 'trpn://send';
 const CHECK_EVENT = 'trpn://check';
+const ATTACHMENT_EVENT = 'trpn://attachment';
+const OUTBOX_EVENT = 'trpn://outbox';
+const CALENDAR_EVENT = 'trpn://calendar';
 
 export interface Backend {
   appInfo(): Promise<AppInfo>;
@@ -110,6 +145,47 @@ export interface Backend {
   deleteNote(id: number): Promise<void>;
   listCalendars(): Promise<CalendarInfo[]>;
   listEvents(): Promise<CalendarEvent[]>;
+  /** Every cached message of a conversation, oldest first. */
+  threadMessages(threadId: number): Promise<MessageSummary[]>;
+  listRules(): Promise<Rule[]>;
+  saveRule(rule: RuleInput): Promise<Rule>;
+  deleteRule(id: number): Promise<void>;
+  /** Run every enabled rule over the cached mailbox; resolves with how many matched. */
+  runRules(): Promise<number>;
+  listContacts(): Promise<Contact[]>;
+  searchContacts(query: string): Promise<Contact[]>;
+  saveContact(contact: ContactInput): Promise<Contact>;
+  deleteContact(id: number): Promise<void>;
+  /** Saved contacts plus frequent correspondents, for composer autocomplete. */
+  addressBook(): Promise<Contact[]>;
+  listSignatures(): Promise<Signature[]>;
+  saveSignature(signature: SignatureInput): Promise<Signature>;
+  deleteSignature(id: number): Promise<void>;
+  getSetting(key: string): Promise<string | null>;
+  setSetting(key: string, value: string): Promise<void>;
+  /** Messages still waiting for a delivery attempt. */
+  pendingOutbox(): Promise<number>;
+  /** Attempt queued sends now; the outcome arrives through `onOutboxEvent`. */
+  flushOutbox(): Promise<void>;
+  /** Download one attachment; the path arrives through `onAttachmentEvent`. */
+  saveAttachment(id: number, directory?: string | null): Promise<void>;
+  /** Calendars with their CalDAV connection details, when they have any. */
+  listCalendarSources(): Promise<CalendarSource[]>;
+  removeCalendar(id: number): Promise<void>;
+  /** Connect an account to a CalDAV server; progress arrives through `onCalendarEvent`. */
+  connectCalendar(input: ConnectCalendarInput): Promise<void>;
+  disconnectCalendar(accountId: number): Promise<void>;
+  /** Refresh one account's calendars, or every connected account. */
+  startCalendarSync(accountId: number | null): Promise<number[]>;
+  /** Events overlapping a window. */
+  eventsBetween(start: number, end: number): Promise<CalendarEvent[]>;
+  /** Save an event and mirror it to its collection when that collection is on a server. */
+  saveEvent(input: CalendarEventInput): Promise<CalendarEvent>;
+  deleteEvent(id: number): Promise<void>;
+  /** The `text/calendar` invitation a message carries, when it has one. */
+  messageInvite(messageId: number): Promise<string | null>;
+  /** Add a message's invitation to a calendar. */
+  importInvite(messageId: number, calendarId: number): Promise<CalendarEvent>;
 }
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -146,7 +222,37 @@ const tauriBackend: Backend = {
   saveNote: (note) => invoke<Note>('save_note', { note }),
   deleteNote: (id) => invoke<void>('delete_note', { id }),
   listCalendars: () => invoke<CalendarInfo[]>('list_calendars'),
-  listEvents: () => invoke<CalendarEvent[]>('list_events')
+  listEvents: () => invoke<CalendarEvent[]>('list_events'),
+  threadMessages: (threadId) => invoke<MessageSummary[]>('thread_messages', { threadId }),
+  listRules: () => invoke<Rule[]>('list_rules'),
+  saveRule: (rule) => invoke<Rule>('save_rule', { rule }),
+  deleteRule: (id) => invoke<void>('delete_rule', { id }),
+  runRules: () => invoke<number>('run_rules'),
+  listContacts: () => invoke<Contact[]>('list_contacts'),
+  searchContacts: (query) => invoke<Contact[]>('search_contacts', { query }),
+  saveContact: (contact) => invoke<Contact>('save_contact', { contact }),
+  deleteContact: (id) => invoke<void>('delete_contact', { id }),
+  addressBook: () => invoke<Contact[]>('address_book'),
+  listSignatures: () => invoke<Signature[]>('list_signatures'),
+  saveSignature: (signature) => invoke<Signature>('save_signature', { signature }),
+  deleteSignature: (id) => invoke<void>('delete_signature', { id }),
+  getSetting: (key) => invoke<string | null>('get_setting', { key }),
+  setSetting: (key, value) => invoke<void>('set_setting', { key, value }),
+  pendingOutbox: () => invoke<number>('pending_outbox'),
+  flushOutbox: () => invoke<void>('flush_outbox_now'),
+  saveAttachment: (id, directory) =>
+    invoke<void>('save_attachment', { input: { id, directory: directory ?? null } }),
+  listCalendarSources: () => invoke<CalendarSource[]>('list_calendar_sources'),
+  removeCalendar: (id) => invoke<void>('remove_calendar', { id }),
+  connectCalendar: (input) => invoke<void>('connect_calendar', { input }),
+  disconnectCalendar: (accountId) => invoke<void>('disconnect_calendar', { accountId }),
+  startCalendarSync: (accountId) => invoke<number[]>('start_calendar_sync', { accountId }),
+  eventsBetween: (start, end) => invoke<CalendarEvent[]>('events_between', { start, end }),
+  saveEvent: (input) => invoke<CalendarEvent>('save_event', { input }),
+  deleteEvent: (id) => invoke<void>('delete_event', { id }),
+  messageInvite: (messageId) => invoke<string | null>('message_invite', { id: messageId }),
+  importInvite: (messageId, calendarId) =>
+    invoke<CalendarEvent>('import_invite', { input: { messageId, calendarId } })
 };
 
 export const backend: Backend = isTauri ? tauriBackend : createBrowserBackend();
@@ -171,4 +277,28 @@ export async function onSendEvent(
 ): Promise<() => void> {
   if (!isTauri) return () => {};
   return listen<SendResultEvent>(SEND_EVENT, (event) => handler(event.payload));
+}
+
+/** Subscribe to attachment downloads. A no-op outside Tauri. */
+export async function onAttachmentEvent(
+  handler: (event: AttachmentEvent) => void
+): Promise<() => void> {
+  if (!isTauri) return () => {};
+  return listen<AttachmentEvent>(ATTACHMENT_EVENT, (event) => handler(event.payload));
+}
+
+/** Subscribe to outbox delivery attempts. A no-op outside Tauri. */
+export async function onOutboxEvent(
+  handler: (event: OutboxEvent) => void
+): Promise<() => void> {
+  if (!isTauri) return () => {};
+  return listen<OutboxEvent>(OUTBOX_EVENT, (event) => handler(event.payload));
+}
+
+/** Subscribe to calendar sync progress and write failures. A no-op outside Tauri. */
+export async function onCalendarEvent(
+  handler: (event: CalendarSyncEvent) => void
+): Promise<() => void> {
+  if (!isTauri) return () => {};
+  return listen<CalendarSyncEvent>(CALENDAR_EVENT, (event) => handler(event.payload));
 }
