@@ -148,7 +148,9 @@ fn add_account(input: AddAccountInput, state: State<'_, AppState>) -> Result<Acc
     };
 
     if let Some(password) = input.password.as_deref().filter(|value| !value.is_empty()) {
-        keyring_entry(account.id)?.set_password(password).map_err(err)?;
+        keyring_entry(account.id)?
+            .set_password(password)
+            .map_err(err)?;
     }
 
     account.imap_host = imap_host;

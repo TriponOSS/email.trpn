@@ -238,7 +238,14 @@ impl Store {
         self.conn.execute(
             "INSERT INTO accounts (email, display_name, kind, provider, color, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![email, display_name, kind.as_str(), provider, color, now_ts()],
+            params![
+                email,
+                display_name,
+                kind.as_str(),
+                provider,
+                color,
+                now_ts()
+            ],
         )?;
         let id = self.conn.last_insert_rowid();
         self.account(id)?
