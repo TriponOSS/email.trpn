@@ -61,9 +61,16 @@
     selected = null;
   }
 
-  function sourceLabel(m: MessageSummary): string {
-    if (scope === 'all') return stream ? `${m.accountEmail} · ${m.folderName}` : m.accountEmail;
-    return stream ? m.folderName : '';
+  function selectScope(value: string) {
+    activeFolderId = null;
+    if (value === 'all') {
+      scope = 'all';
+      return;
+    }
+    const accountId = Number(value);
+    if (Number.isNaN(accountId)) return;
+    scope = accountId;
+    onaccountchange(accountId);
   }
 
   async function loadStream(scopeValue: 'all' | number, folder: number | null, order: MailSort) {
@@ -300,7 +307,7 @@
 </script>
 
 <div class={cn('mail-grid', selected && 'has-selection')}>
-  <Card class="list overflow-hidden">
+  <Card class="list overflow-hidden bg-transparent shadow-none">
     <div class="flex shrink-0 items-center gap-1.5 p-2.5 pb-2">
       <div class="relative flex-1">
         <span class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground">
@@ -331,14 +338,24 @@
       <span class="truncate font-medium">{searching ? 'Search results' : streamTitle}</span>
       <span class="shrink-0">{shown.length}</span>
       <select
-        value={sort}
+        onchange={(e) => selectScope(e.currentTarget.value)}
+        class="ml-auto h-7 min-w-0 max-w-40 shrink cursor-pointer truncate rounded-md border border-input bg-transparent px-1.5 text-[11px] outline-none focus-visible:border-ring"
+        aria-label="Show mail from"
+        title="Show mail from"
+      >
+        <option value="all" selected={scope === 'all'}>All accounts</option>
+        {#each accounts as acc (acc.id)}
+          <option value={String(acc.id)} selected={scope === acc.id}>{acc.email}</option>
+        {/each}
+      </select>
+      <select
         onchange={(e) => (sort = e.currentTarget.value as MailSort)}
-        class="ml-auto h-7 shrink-0 cursor-pointer rounded-md border border-input bg-transparent px-1.5 text-[11px] outline-none focus-visible:border-ring"
+        class="h-7 shrink-0 cursor-pointer rounded-md border border-input bg-transparent px-1.5 text-[11px] outline-none focus-visible:border-ring"
         aria-label="Sort messages"
       >
-        <option value="date">Newest</option>
-        <option value="sender">Sender</option>
-        <option value="account">Account</option>
+        <option value="date" selected={sort === 'date'}>Newest</option>
+        <option value="sender" selected={sort === 'sender'}>Sender</option>
+        <option value="account" selected={sort === 'account'}>Account</option>
       </select>
     </div>
 
@@ -392,19 +409,12 @@
                 >
                   {m.fromName ?? m.fromEmail ?? 'Unknown sender'}
                 </span>
-                <span class="ml-auto flex shrink-0 items-center gap-1.5">
-                  {#if sourceLabel(m)}
-                    <span class="max-w-36 truncate rounded bg-secondary/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                      {sourceLabel(m)}
-                    </span>
-                  {/if}
-                  <time
-                    class="text-[11px] text-muted-foreground"
-                    datetime={new Date(m.date * 1000).toISOString()}
-                  >
-                    {formatTime(m.date)}
-                  </time>
-                </span>
+                <time
+                  class="ml-auto shrink-0 text-[11px] text-muted-foreground"
+                  datetime={new Date(m.date * 1000).toISOString()}
+                >
+                  {formatTime(m.date)}
+                </time>
               </div>
               <p
                 class={cn(
