@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { backend } from './backend';
+  import { backend, onSyncEvent } from './backend';
   import type {
     Account,
     Folder,
@@ -43,6 +43,9 @@
   let error = $state<string | null>(null);
   let lastAccountId: number | null = null;
   let primed = $state(false);
+  let syncing = $state(false);
+  let syncStatus = $state<string | null>(null);
+  let syncError = $state(false);
 
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -299,6 +302,25 @@
     { value: 'account', label: 'Account' }
   ];
 
+  async function syncNow() {
+    if (syncing) return;
+    syncing = true;
+    syncStatus = null;
+    syncError = false;
+    try {
+      const queued = await backend.startSync(typeof scope === 'number' ? scope : null);
+      if (queued.length === 0) {
+        syncing = false;
+        syncError = true;
+        syncStatus = 'No accounts to sync yet.';
+      }
+    } catch (err) {
+      syncing = false;
+      syncError = true;
+      syncStatus = errorText(err);
+    }
+  }
+
   function selectInbox(value: string) {
     if (value === 'all') {
       activeFolderId = null;
@@ -343,6 +365,31 @@
 
   $effect(() => {
     void loadStream(scope, activeFolderId, sort);
+  });
+
+  $effect(() => {
+    let unlisten: (() => void) | undefined;
+    void onSyncEvent((event) => {
+      syncing = false;
+      if (event.error) {
+        syncError = true;
+        syncStatus = event.error;
+        return;
+      }
+      syncError = false;
+      const report = event.report;
+      syncStatus = report
+        ? `Synced ${report.fetched} new message${report.fetched === 1 ? '' : 's'} across ${report.folders} folder${report.folders === 1 ? '' : 's'}.`
+        : 'Sync finished.';
+      loadedKey = '';
+      void loadStream(scope, activeFolderId, sort);
+      void refreshFolders();
+    }).then((off) => {
+      unlisten = off;
+    });
+    return () => {
+      unlisten?.();
+    };
   });
 
   // Choosing an account in the sidebar narrows the stream; the first resolved account does
@@ -564,6 +611,17 @@
           <Icon name="close" size={14} />
         </Button>
       {/if}
+      <Button
+        variant="secondary"
+        size="sm"
+        class="shrink-0"
+        onclick={() => void syncNow()}
+        disabled={syncing}
+        title="Fetch new mail"
+      >
+        <Icon name="refresh" size={15} />
+        <span class="hidden sm:inline">{syncing ? 'Syncing…' : 'Sync'}</span>
+      </Button>
       <Button size="sm" class="shrink-0" onclick={composeNew} title="Compose a message">
         <Icon name="compose" size={15} />
         <span class="hidden sm:inline">Compose</span>
@@ -573,6 +631,11 @@
     <div class="flex shrink-0 items-center gap-2 px-3.5 py-2 text-[11px] text-muted-foreground">
       <span class="truncate font-medium">{searching ? 'Search results' : streamTitle}</span>
       <span class="shrink-0">{shown.length}</span>
+      {#if syncStatus}
+        <span class={cn('min-w-0 flex-1 truncate', syncError ? 'text-destructive' : 'text-muted-foreground')}>
+          {syncStatus}
+        </span>
+      {/if}
       <Select
         class="ml-auto w-44 shrink"
         ariaLabel="Inbox"

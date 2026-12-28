@@ -1,0 +1,12 @@
+[package]
+name = "trpn-mail"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+imap = "2"
+mail-parser = "0.9"
+native-tls = "0.2"
+thiserror = { workspace = true }
+trpn-core = { workspace = true }
+trpn-store = { workspace = true }

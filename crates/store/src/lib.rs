@@ -554,6 +554,33 @@ impl Store {
         }))
     }
 
+    /// Existing message id for an IMAP UID inside a folder, if it is already cached.
+    pub fn message_uid(&self, folder_id: i64, uid: i64) -> Result<Option<i64>, StoreError> {
+        let id = self
+            .conn
+            .query_row(
+                "SELECT id FROM messages WHERE folder_id = ?1 AND uid = ?2",
+                params![folder_id, uid],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(id)
+    }
+
+    /// Remember the sync state of a folder after a successful SELECT.
+    pub fn set_folder_state(
+        &self,
+        folder_id: i64,
+        uidvalidity: i64,
+        uidnext: i64,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE folders SET uidvalidity = ?1, uidnext = ?2 WHERE id = ?3",
+            params![uidvalidity, uidnext, folder_id],
+        )?;
+        Ok(())
+    }
+
     pub fn set_read(&self, id: i64, read: bool) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE messages SET is_read = ?1 WHERE id = ?2",

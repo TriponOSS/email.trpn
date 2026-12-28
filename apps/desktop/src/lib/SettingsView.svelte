@@ -307,17 +307,20 @@
         {providers.length} presets, plus any standard IMAP/SMTP server.
       </p>
       <div
-        class="mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-lg bg-border/50 sm:grid-cols-3 lg:grid-cols-5"
+        class="mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-lg bg-border/50 sm:grid-cols-3 lg:grid-cols-4"
       >
         {#each providers as preset (preset.id)}
-          <div class="flex items-center gap-2 bg-background px-3 py-3" title={preset.label}>
-            <span class="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted/40">
-              <ProviderLogo id={preset.id} label={preset.label} size={16} />
+          <div
+            class="relative flex flex-col items-center gap-2 bg-background px-3 py-3.5 text-center"
+            title={preset.label}
+          >
+            <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/40">
+              <ProviderLogo id={preset.id} label={preset.label} size={18} />
             </span>
-            <span class="min-w-0 flex-1 truncate text-[12px] font-medium">{preset.label}</span>
+            <span class="w-full truncate text-[12px] font-medium">{preset.label}</span>
             {#if preset.experimental}
               <span
-                class="size-1.5 shrink-0 rounded-full bg-primary"
+                class="absolute top-2 right-2 size-1.5 rounded-full bg-primary"
                 title="Uses an unofficial API"
                 aria-label="Unofficial API"
                 role="img"

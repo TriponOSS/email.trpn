@@ -191,6 +191,9 @@ export function createBrowserBackend(): Backend {
       throw new Error(NO_STORE);
     },
     accountPasswordState: async () => false,
+    startSync: async () => {
+      throw new Error(NO_STORE);
+    },
     listFolders: async () => [],
     unifiedFolders: async () => [],
     listMessages: async () => [],

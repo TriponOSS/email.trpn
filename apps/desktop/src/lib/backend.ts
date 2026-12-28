@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import type {
   Account,
   AppInfo,
@@ -28,6 +29,20 @@ export interface AddAccountInput {
   password?: string | null;
 }
 
+export interface SyncReport {
+  folders: number;
+  fetched: number;
+  skipped: number;
+}
+
+export interface SyncEvent {
+  accountId: number;
+  report: SyncReport | null;
+  error: string | null;
+}
+
+const SYNC_EVENT = 'trpn://sync';
+
 export interface Backend {
   appInfo(): Promise<AppInfo>;
   listProviders(): Promise<ProviderPreset[]>;
@@ -37,6 +52,8 @@ export interface Backend {
   setAccountPassword(accountId: number, password: string): Promise<void>;
   clearAccountPassword(accountId: number): Promise<void>;
   accountPasswordState(accountId: number): Promise<boolean>;
+  /** Fetch mail on a worker thread; progress arrives through `onSyncEvent`. */
+  startSync(accountId: number | null): Promise<number[]>;
   listFolders(accountId: number): Promise<Folder[]>;
   /** Folders from every account collapsed by role. */
   unifiedFolders(): Promise<Folder[]>;
@@ -78,6 +95,7 @@ const tauriBackend: Backend = {
     invoke<void>('set_account_password', { accountId, password }),
   clearAccountPassword: (accountId) => invoke<void>('clear_account_password', { accountId }),
   accountPasswordState: (accountId) => invoke<boolean>('account_password_state', { accountId }),
+  startSync: (accountId) => invoke<number[]>('start_sync', { accountId }),
   listFolders: (accountId) => invoke<Folder[]>('list_folders', { accountId }),
   unifiedFolders: () => invoke<Folder[]>('unified_folders'),
   listMessages: (folderId, sort) => invoke<MessageSummary[]>('list_messages', { folderId, sort }),
@@ -98,3 +116,9 @@ const tauriBackend: Backend = {
 };
 
 export const backend: Backend = isTauri ? tauriBackend : createBrowserBackend();
+
+/** Subscribe to sync progress. Resolves to an unsubscribe function; a no-op outside Tauri. */
+export async function onSyncEvent(handler: (event: SyncEvent) => void): Promise<() => void> {
+  if (!isTauri) return () => {};
+  return listen<SyncEvent>(SYNC_EVENT, (event) => handler(event.payload));
+}

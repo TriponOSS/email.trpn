@@ -1,7 +1,7 @@
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use serde::Deserialize;
-use tauri::{Manager, State};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
 use trpn_core::{
     provider_by_id, provider_presets, Account, AppInfo, CalendarEvent, CalendarInfo, DraftInput,
     Folder, FolderRole, MessageBody, MessageSummary, Note, NoteInput, ProviderPreset,
@@ -10,8 +10,18 @@ use trpn_store::Store;
 
 const KEYRING_SERVICE: &str = "mail.trpn.desktop";
 
+const SYNC_EVENT: &str = "trpn://sync";
+
 struct AppState {
-    store: Mutex<Store>,
+    store: Arc<Mutex<Store>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncEvent {
+    account_id: i64,
+    report: Option<trpn_mail::SyncReport>,
+    error: Option<String>,
 }
 
 fn err<E: std::fmt::Display>(e: E) -> String {
@@ -248,6 +258,56 @@ fn move_message(id: i64, role: String, state: State<'_, AppState>) -> Result<(),
     store.move_message(id, &role).map_err(err)
 }
 
+/// Fetch mail for one account (or every account when `account_id` is `None`) on a worker thread.
+/// Progress arrives as `trpn://sync` events so the UI never blocks.
+#[tauri::command]
+fn start_sync(
+    account_id: Option<i64>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<i64>, String> {
+    let accounts = {
+        let store = state.store.lock().map_err(err)?;
+        match account_id {
+            Some(id) => vec![
+                store
+                    .account(id)
+                    .map_err(err)?
+                    .ok_or_else(|| format!("unknown account {id}"))?,
+            ],
+            None => store.accounts().map_err(err)?,
+        }
+    };
+
+    let queued: Vec<i64> = accounts.iter().map(|account| account.id).collect();
+    for account in accounts {
+        let store = Arc::clone(&state.store);
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let outcome = (|| -> Result<trpn_mail::SyncReport, String> {
+                let password = stored_password(account.id)?
+                    .ok_or_else(|| format!("no password stored for {}", account.email))?;
+                let store = store.lock().map_err(err)?;
+                trpn_mail::sync_account(&store, &account, &password).map_err(err)
+            })();
+            let payload = match outcome {
+                Ok(report) => SyncEvent {
+                    account_id: account.id,
+                    report: Some(report),
+                    error: None,
+                },
+                Err(error) => SyncEvent {
+                    account_id: account.id,
+                    report: None,
+                    error: Some(error),
+                },
+            };
+            let _ = app.emit(SYNC_EVENT, payload);
+        });
+    }
+    Ok(queued)
+}
+
 #[tauri::command]
 fn delete_account(id: i64, state: State<'_, AppState>) -> Result<(), String> {
     let store = state.store.lock().map_err(err)?;
@@ -292,7 +352,7 @@ pub fn run() {
             let store = Store::open(dir.join("trpn.db"))
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
             app.manage(AppState {
-                store: Mutex::new(store),
+                store: Arc::new(Mutex::new(store)),
             });
             Ok(())
         })
@@ -305,6 +365,7 @@ pub fn run() {
             set_account_password,
             clear_account_password,
             account_password_state,
+            start_sync,
             list_folders,
             list_messages,
             unified_folders,

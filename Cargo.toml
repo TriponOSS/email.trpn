@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/store", "apps/desktop/src-tauri"]
+members = ["crates/core", "crates/store", "crates/mail", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,4 +14,5 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
 trpn-core = { path = "crates/core" }
+trpn-mail = { path = "crates/mail" }
 trpn-store = { path = "crates/store" }

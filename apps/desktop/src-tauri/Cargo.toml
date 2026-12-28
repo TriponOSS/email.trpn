@@ -19,4 +19,5 @@ keyring = { version = "3", default-features = false, features = [
     "windows-native",
 ] }
 trpn-core = { workspace = true }
+trpn-mail = { workspace = true }
 trpn-store = { workspace = true }

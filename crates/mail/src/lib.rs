@@ -1,0 +1,283 @@
+use serde::{Deserialize, Serialize};
+
+use trpn_core::{Account, FolderRole};
+use trpn_store::{NewMessage, Store, StoreError};
+
+#[derive(Debug, thiserror::Error)]
+pub enum MailError {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("tls error: {0}")]
+    Tls(#[from] native_tls::Error),
+    #[error("imap error: {0}")]
+    Imap(String),
+    #[error("store error: {0}")]
+    Store(#[from] StoreError),
+    #[error("{0}")]
+    Config(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncReport {
+    pub folders: usize,
+    pub fetched: usize,
+    pub skipped: usize,
+}
+
+/// Map an IMAP mailbox name onto the folder roles the UI understands.
+pub fn role_for_mailbox(name: &str) -> FolderRole {
+    let lower = name.to_lowercase();
+    let leaf = lower.rsplit(['/', '.']).next().unwrap_or(&lower);
+    match leaf {
+        "inbox" => FolderRole::Inbox,
+        "sent" | "sent items" | "sent mail" | "sent messages" => FolderRole::Sent,
+        "drafts" | "draft" => FolderRole::Drafts,
+        "archive" | "archives" | "all mail" | "all" => FolderRole::Archive,
+        "trash" | "deleted" | "deleted items" | "deleted messages" | "bin" => FolderRole::Trash,
+        "junk" | "spam" | "junk e-mail" | "junk mail" => FolderRole::Spam,
+        _ => FolderRole::Custom,
+    }
+}
+
+/// Folder display name: the leaf of the IMAP hierarchy.
+pub fn folder_name_for_mailbox(name: &str) -> String {
+    let leaf = name.rsplit(['/', '.']).next().unwrap_or(name);
+    if leaf.eq_ignore_ascii_case("inbox") {
+        "Inbox".to_string()
+    } else {
+        leaf.to_string()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedMessage {
+    pub subject: String,
+    pub from_name: Option<String>,
+    pub from_email: Option<String>,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub date: i64,
+    pub body_text: String,
+    pub is_read: bool,
+    pub is_starred: bool,
+}
+
+fn address_list(addresses: Option<&mail_parser::Address<'_>>) -> Vec<String> {
+    addresses
+        .map(|list| {
+            list.iter()
+                .filter_map(|addr| addr.address().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+///Parse a raw RFC822 message into the fields the store keeps.
+pub fn parse_message(raw: &[u8], flags: &[String]) -> Option<ParsedMessage> {
+    let parsed = mail_parser::MessageParser::default().parse(raw)?;
+    let from = parsed.from().and_then(|addresses| addresses.first());
+    let from_name = from
+        .and_then(|addr| addr.name())
+        .map(str::to_string)
+        .filter(|name| !name.is_empty());
+    let from_email = from.and_then(|addr| addr.address()).map(str::to_string);
+    let body_text = parsed
+        .body_text(0)
+        .map(|body| body.to_string())
+        .unwrap_or_default();
+    let date = parsed
+        .date()
+        .map(|date| date.to_timestamp())
+        .unwrap_or_else(|| now_ts());
+    let read = flags.iter().any(|flag| flag.eq_ignore_ascii_case("\\Seen"));
+    let starred = flags.iter().any(|flag| flag.eq_ignore_ascii_case("\\Flagged"));
+    Some(ParsedMessage {
+        subject: parsed.subject().unwrap_or_default().to_string(),
+        from_name,
+        from_email,
+        to: address_list(parsed.to()),
+        cc: address_list(parsed.cc()),
+        date,
+        body_text,
+        is_read: read,
+        is_starred: starred,
+    })
+}
+
+fn now_ts() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn snippet_of(body: &str) -> String {
+    let collapsed = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(160).collect()
+}
+
+fn imap_err<E: std::fmt::Display>(err: E) -> MailError {
+    MailError::Imap(err.to_string())
+}
+
+/// Fetch new mail from IMAP into the local store. Runs synchronously; call it off the UI thread.
+pub fn sync_account(store: &Store, account: &Account, password: &str) -> Result<SyncReport, MailError> {
+    let host = account
+        .imap_host
+        .clone()
+        .ok_or_else(|| MailError::Config("no IMAP host for this account".to_string()))?;
+    let port = account.imap_port.unwrap_or(993).clamp(1, u16::MAX as i64) as u16;
+    let login = account
+        .username
+        .clone()
+        .unwrap_or_else(|| account.email.clone());
+
+    let tls = native_tls::TlsConnector::builder().build()?;
+    let client = imap::connect((host.as_str(), port), host.as_str(), &tls).map_err(imap_err)?;
+    let mut session = client.login(login.as_str(), password).map_err(|e| imap_err(e.0))?;
+    let mut report = SyncReport::default();
+
+    let mailboxes = session.list(None, Some("*")).map_err(imap_err)?;
+    let names: Vec<String> = mailboxes.iter().map(|name| name.name().to_string()).collect();
+
+    for raw_name in names {
+        let role = role_for_mailbox(&raw_name);
+        if matches!(role, FolderRole::Spam | FolderRole::Custom) {
+            continue;
+        }
+        let mailbox = match session.select(raw_name.as_str()) {
+            Ok(mailbox) => mailbox,
+            Err(_) => continue,
+        };
+        let folder = store.ensure_folder(
+            account.id,
+            &folder_name_for_mailbox(&raw_name),
+            &role,
+        )?;
+        let uidvalidity = mailbox.uid_validity.unwrap_or(0) as i64;
+        let uidnext = mailbox.uid_next.unwrap_or(0) as i64;
+        report.folders += 1;
+
+        let uids = match session.uid_search("1:*") {
+            Ok(uids) => uids,
+            Err(_) => {
+                store.set_folder_state(folder.id, uidvalidity, uidnext)?;
+                continue;
+            }
+        };
+        let mut wanted: Vec<u32> = Vec::new();
+        for uid in uids {
+            if store.message_uid(folder.id, i64::from(uid))?.is_none() {
+                wanted.push(uid);
+            } else {
+                report.skipped += 1;
+            }
+        }
+        // Newest first, capped so a first sync on a huge mailbox stays bounded.
+        wanted.sort_unstable_by(|a, b| b.cmp(a));
+        wanted.truncate(200);
+        if wanted.is_empty() {
+            store.set_folder_state(folder.id, uidvalidity, uidnext)?;
+            continue;
+        }
+
+        let sequence = wanted
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let fetches = match session.uid_fetch(sequence, "(UID FLAGS RFC822)") {
+            Ok(fetches) => fetches,
+            Err(_) => {
+                store.set_folder_state(folder.id, uidvalidity, uidnext)?;
+                continue;
+            }
+        };
+
+        for fetch in fetches.iter() {
+            let Some(uid) = fetch.uid else { continue };
+            if store.message_uid(folder.id, i64::from(uid))?.is_some() {
+                continue;
+            }
+            let flags: Vec<String> = fetch.flags().iter().map(|flag| flag.to_string()).collect();
+            let Some(body) = fetch.body().or_else(|| fetch.text()) else {
+                continue;
+            };
+            let Some(parsed) = parse_message(body, &flags) else {
+                continue;
+            };
+            let to_refs: Vec<&str> = parsed.to.iter().map(String::as_str).collect();
+            let snippet = snippet_of(&parsed.body_text);
+            store.insert_message(&NewMessage {
+                account_id: account.id,
+                folder_id: folder.id,
+                thread_id: None,
+                uid: Some(i64::from(uid)),
+                from_name: parsed.from_name.as_deref(),
+                from_email: parsed.from_email.as_deref(),
+                to: &to_refs,
+                subject: &parsed.subject,
+                snippet: &snippet,
+                body_text: Some(&parsed.body_text),
+                body_html: None,
+                date: parsed.date,
+                is_read: parsed.is_read,
+                is_starred: parsed.is_starred,
+                has_attachments: false,
+            })?;
+            report.fetched += 1;
+        }
+
+        store.set_folder_state(folder.id, uidvalidity, uidnext)?;
+    }
+
+    session.logout().map_err(imap_err)?;
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mailbox_names_map_onto_roles() {
+        assert_eq!(role_for_mailbox("INBOX"), FolderRole::Inbox);
+        assert_eq!(role_for_mailbox("Sent"), FolderRole::Sent);
+        assert_eq!(role_for_mailbox("INBOX/Drafts"), FolderRole::Drafts);
+        assert_eq!(role_for_mailbox("Folders/Archive"), FolderRole::Archive);
+        assert_eq!(role_for_mailbox("[Gmail]/All Mail"), FolderRole::Archive);
+        assert_eq!(role_for_mailbox("Junk E-mail"), FolderRole::Spam);
+        assert_eq!(role_for_mailbox("Projects"), FolderRole::Custom);
+        assert_eq!(folder_name_for_mailbox("INBOX"), "Inbox");
+        assert_eq!(folder_name_for_mailbox("INBOX/Receipts"), "Receipts");
+    }
+
+    #[test]
+    fn raw_message_parses_into_store_fields() {
+        let raw = b"From: Aria Chen <aria@studio-north.example>\r\n\
+To: Mara <mara@example.com>, Nadia <nadia@example.com>\r\n\
+Cc: Team <team@example.com>\r\n\
+Subject: Quarterly invoice review\r\n\
+Date: Tue, 28 Dec 2026 15:04:00 +0100\r\n\
+Message-ID: <abc@example.com>\r\n\
+\r\n\
+Please review the attached invoice before Friday.\r\n\
+\r\n\
+Thanks,\r\nAria\r\n";
+        let parsed = parse_message(raw, &["\\Seen".to_string()]).expect("parsed");
+        assert_eq!(parsed.subject, "Quarterly invoice review");
+        assert_eq!(parsed.from_name.as_deref(), Some("Aria Chen"));
+        assert_eq!(parsed.from_email.as_deref(), Some("aria@studio-north.example"));
+        assert_eq!(parsed.to.len(), 2);
+        assert_eq!(parsed.cc.len(), 1);
+        assert!(parsed.is_read);
+        assert!(!parsed.is_starred);
+        assert!(parsed.body_text.contains("review the attached invoice"));
+        assert!(parsed.date > 1_700_000_000);
+
+        let unread = parse_message(raw, &[]).expect("parsed");
+        assert!(!unread.is_read);
+        assert_eq!(snippet_of(&unread.body_text).len() <= 160, true);
+    }
+}

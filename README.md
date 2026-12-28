@@ -53,9 +53,10 @@ quiet: no telemetry, no cloud account, no background uploads.
 ```
 crates/core        domain types + provider catalogue (unit-tested)
 crates/store       SQLite schema, queries, FTS5 search (unit-tested)
+crates/mail        IMAP sync engine, MIME parsing, folder-role mapping (unit-tested)
 apps/desktop/
-  src-tauri        Tauri shell, IPC commands, blocking store access
-  src              Svelte 5 + TypeScript UI, mock backend for browser work
+  src-tauri        Tauri shell, IPC commands, keyring-backed credentials, sync worker
+  src              Svelte 5 + TypeScript UI, provider logos, browser preview backend
 .github/workflows  UI typecheck/build, Rust fmt + clippy + tests, deb packaging
 ```
 
@@ -85,7 +86,7 @@ apps/desktop/
 | Milestone | Scope | State |
 | --- | --- | --- |
 | **M0** Shell | Tauri + Rust core, SQLite store, LavUIX/shape UI, provider catalogue, CI pipeline | ✅ shipped |
-| **M1** Mail engine | IMAP/SMTP transport, credentials, folder + message sync, send, outbox retry | ⏳ next |
+| **M1** Mail engine | IMAP/SMTP transport, credentials, folder + message sync, send, outbox retry | 🔄 IMAP sync, keyring credentials, server config and the Sync button landed; SMTP send next |
 | **M2** Power mail | OAuth2 for Google/Microsoft, IDLE push, rules, threads, FTS search UI | planned |
 | **M3** Calendar & notes | CalDAV sync, ICS import/export, invites from mail, reminders | planned |
 | **M4** Proton | Free-plan adapter through Proton's open-source crypto libraries | planned |
@@ -108,6 +109,8 @@ build artifacts (`.deb`, binary) from the workflow run. The Rust job runs `cargo
 ## Security & privacy
 
 - Everything lives in a local SQLite database under the app data directory; there is no server.
+- Account passwords live in the OS keyring (Secret Service, Keychain, Credential Manager), never in
+  the database or the repository.
 - No telemetry, no analytics, no crash reporting, no cloud sync.
 - Mail HTML is rendered only after sanitisation lands; until then the reader shows plain text.
 - The app never asks for wallet keys, seed phrases, or signing material — that feature is not
@@ -118,6 +121,13 @@ build artifacts (`.deb`, binary) from the workflow run. The Rust job runs `cargo
 Issues and pull requests are welcome. Please keep the two invariants intact: the UI stays native
 (no Electron) and the store stays local-first. Run `bun run check` before opening a PR; Rust
 checks run in CI.
+
+## Credits
+
+- Provider marks come from [simple-icons](https://simpleicons.org) (CC0) and each vendor's own
+  favicon asset; brands remain the property of their owners.
+- Typefaces: Sora and Heming, bundled under their respective open licences.
+- Icons: [Lucide](https://lucide.dev).
 
 ## License
 
