@@ -55,8 +55,21 @@ export interface SendResultEvent {
   error: string | null;
 }
 
+export interface CheckInput {
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+}
+
+export interface CheckResultEvent {
+  mailboxes: number | null;
+  error: string | null;
+}
+
 const SYNC_EVENT = 'trpn://sync';
 const SEND_EVENT = 'trpn://send';
+const CHECK_EVENT = 'trpn://check';
 
 export interface Backend {
   appInfo(): Promise<AppInfo>;
@@ -71,6 +84,8 @@ export interface Backend {
   startSync(accountId: number | null): Promise<number[]>;
   /** Send a message on a worker thread; the outcome arrives through `onSendEvent`. */
   startSend(input: SendInput): Promise<void>;
+  /** Verify IMAP credentials on a worker thread; the result arrives through `onCheckEvent`. */
+  startCheck(input: CheckInput): Promise<void>;
   listFolders(accountId: number): Promise<Folder[]>;
   /** Folders from every account collapsed by role. */
   unifiedFolders(): Promise<Folder[]>;
@@ -114,6 +129,7 @@ const tauriBackend: Backend = {
   accountPasswordState: (accountId) => invoke<boolean>('account_password_state', { accountId }),
   startSync: (accountId) => invoke<number[]>('start_sync', { accountId }),
   startSend: (input) => invoke<void>('start_send', { input }),
+  startCheck: (input) => invoke<void>('start_check', { input }),
   listFolders: (accountId) => invoke<Folder[]>('list_folders', { accountId }),
   unifiedFolders: () => invoke<Folder[]>('unified_folders'),
   listMessages: (folderId, sort) => invoke<MessageSummary[]>('list_messages', { folderId, sort }),
@@ -139,6 +155,14 @@ export const backend: Backend = isTauri ? tauriBackend : createBrowserBackend();
 export async function onSyncEvent(handler: (event: SyncEvent) => void): Promise<() => void> {
   if (!isTauri) return () => {};
   return listen<SyncEvent>(SYNC_EVENT, (event) => handler(event.payload));
+}
+
+/** Subscribe to credential-check results. A no-op outside Tauri. */
+export async function onCheckEvent(
+  handler: (event: CheckResultEvent) => void
+): Promise<() => void> {
+  if (!isTauri) return () => {};
+  return listen<CheckResultEvent>(CHECK_EVENT, (event) => handler(event.payload));
 }
 
 /** Subscribe to send results. Resolves to an unsubscribe function; a no-op outside Tauri. */

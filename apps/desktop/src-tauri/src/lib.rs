@@ -12,6 +12,7 @@ const KEYRING_SERVICE: &str = "mail.trpn.desktop";
 
 const SYNC_EVENT: &str = "trpn://sync";
 const SEND_EVENT: &str = "trpn://send";
+const CHECK_EVENT: &str = "trpn://check";
 
 struct AppState {
     store: Arc<Mutex<Store>>,
@@ -40,6 +41,22 @@ struct SendInput {
 #[serde(rename_all = "camelCase")]
 struct SendEvent {
     draft_id: Option<i64>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckInput {
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckEvent {
+    mailboxes: Option<usize>,
     error: Option<String>,
 }
 
@@ -377,6 +394,27 @@ fn start_send(input: SendInput, app: AppHandle, state: State<'_, AppState>) -> R
     Ok(())
 }
 
+/// Verify IMAP credentials on a worker thread; the result arrives as `trpn://check`.
+#[tauri::command]
+fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
+    std::thread::spawn(move || {
+        let outcome =
+            trpn_transport::check_login(&input.host, input.port, &input.username, &input.password);
+        let payload = match outcome {
+            Ok(count) => CheckEvent {
+                mailboxes: Some(count),
+                error: None,
+            },
+            Err(error) => CheckEvent {
+                mailboxes: None,
+                error: Some(error.to_string()),
+            },
+        };
+        let _ = app.emit(CHECK_EVENT, payload);
+    });
+    Ok(())
+}
+
 #[tauri::command]
 fn delete_account(id: i64, state: State<'_, AppState>) -> Result<(), String> {
     let store = state.store.lock().map_err(err)?;
@@ -436,6 +474,7 @@ pub fn run() {
             account_password_state,
             start_sync,
             start_send,
+            start_check,
             list_folders,
             list_messages,
             unified_folders,

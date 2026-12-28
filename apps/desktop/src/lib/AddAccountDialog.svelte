@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { backend } from './backend';
+  import { backend, onCheckEvent } from './backend';
   import type { Account, ProviderPreset } from './types';
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
@@ -29,6 +29,9 @@
   let manualOpen = $state(false);
   let error = $state<string | null>(null);
   let saving = $state(false);
+  let testing = $state(false);
+  let checkMessage = $state<string | null>(null);
+  let checkOk = $state(false);
 
   const selected = $derived(providers.find((p) => p.id === provider) ?? null);
 
@@ -46,6 +49,50 @@
   });
 
   const emailValid = $derived(email.includes('@') && email.trim().length > 3);
+
+  const authLabel = $derived.by(() => {
+    if (!selected) return '';
+    if (selected.auth === 'oauth2') return 'OAuth2 sign-in (app password works today)';
+    if (selected.auth === 'appPassword') return 'App password';
+    return 'Password';
+  });
+
+  $effect(() => {
+    let unlisten: (() => void) | undefined;
+    void onCheckEvent((event) => {
+      testing = false;
+      if (event.error) {
+        checkOk = false;
+        checkMessage = event.error;
+        return;
+      }
+      checkOk = true;
+      checkMessage = `Signed in — ${event.mailboxes ?? 0} mailbox${event.mailboxes === 1 ? '' : 'es'} visible.`;
+    }).then((off) => {
+      unlisten = off;
+    });
+    return () => {
+      unlisten?.();
+    };
+  });
+
+  async function testConnection() {
+    if (testing || !imapHost.trim()) return;
+    testing = true;
+    checkMessage = null;
+    try {
+      await backend.startCheck({
+        host: imapHost.trim(),
+        port: portValue(imapPort) ?? 993,
+        username: username.trim() || email.trim(),
+        password
+      });
+    } catch (err) {
+      testing = false;
+      checkOk = false;
+      checkMessage = err instanceof Error ? err.message : String(err);
+    }
+  }
 
   // Prefill server fields whenever the chosen provider changes.
   $effect(() => {
@@ -183,6 +230,7 @@
             {#if selected.experimental}
               <Badge variant="accent">unofficial</Badge>
             {/if}
+            <Badge variant="secondary">{authLabel}</Badge>
           </div>
         {/if}
 
@@ -341,6 +389,29 @@
             </dd>
           </div>
         </dl>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onclick={() => void testConnection()}
+            disabled={testing || !imapHost.trim() || !password}
+          >
+            {testing ? 'Testing…' : 'Test connection'}
+          </Button>
+          {#if checkMessage}
+            <span
+              class={cn('min-w-0 flex-1 text-[11px]', checkOk ? 'text-muted-foreground' : 'text-destructive')}
+              role="status"
+            >
+              {checkMessage}
+            </span>
+          {:else}
+            <span class="text-[11px] text-muted-foreground">
+              Signs in over TLS to {imapHost || 'the IMAP host'} before anything is stored.
+            </span>
+          {/if}
+        </div>
 
         {#if selected && !imapHost}
           <p class="rounded-lg bg-primary/10 px-3 py-2 text-xs leading-relaxed text-primary">

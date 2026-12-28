@@ -243,6 +243,18 @@ pub fn sync_account(
     Ok(report)
 }
 
+/// Connect to IMAP and log in, returning how many mailboxes the account exposes.
+/// Used by the add-account wizard to verify credentials before anything is saved.
+pub fn check_login(host: &str, port: u16, username: &str, password: &str) -> Result<usize, MailError> {
+    let tls = native_tls::TlsConnector::builder().build()?;
+    let client = imap::connect((host, port), host, &tls).map_err(imap_err)?;
+    let mut session = client.login(username, password).map_err(|e| imap_err(e.0))?;
+    let mailboxes = session.list(None, Some("*")).map_err(imap_err)?;
+    let count = mailboxes.len();
+    session.logout().map_err(imap_err)?;
+    Ok(count)
+}
+
 /// Everything needed to hand one message to SMTP.
 pub struct OutgoingMessage<'a> {
     pub from_name: &'a str,
