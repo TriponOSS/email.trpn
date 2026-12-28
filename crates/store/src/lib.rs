@@ -1038,7 +1038,10 @@ mod tests {
 
         store.delete_account(second.id).unwrap();
         assert_eq!(
-            store.unified_messages(None, None, "date", 50).unwrap().len(),
+            store
+                .unified_messages(None, None, "date", 50)
+                .unwrap()
+                .len(),
             1
         );
         assert!(store.folders(second.id).unwrap().is_empty());
