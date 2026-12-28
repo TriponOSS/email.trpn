@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { backend } from './backend';
   import type { CalendarEvent, CalendarInfo } from './types';
+  import { sidemenu } from './sidemenu.svelte';
   import { cn } from './cn';
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
@@ -87,6 +88,14 @@
     return eventsByDay.get(key) ?? [];
   }
 
+  function eventTime(ev: CalendarEvent): string {
+    if (ev.allDay) return 'All day';
+    const start = new Date(ev.startsAt * 1000);
+    const end = new Date(ev.endsAt * 1000);
+    const opts: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
+    return `${start.toLocaleTimeString([], opts)} – ${end.toLocaleTimeString([], opts)}`;
+  }
+
   function shiftMonth(delta: number) {
     const d = new Date(cursor.year, cursor.month + delta, 1);
     cursor = { year: d.getFullYear(), month: d.getMonth() };
@@ -98,13 +107,38 @@
     selectedKey = dayKey(now);
   }
 
-  function eventTime(ev: CalendarEvent): string {
-    if (ev.allDay) return 'All day';
-    const start = new Date(ev.startsAt * 1000);
-    const end = new Date(ev.endsAt * 1000);
-    const opts: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
-    return `${start.toLocaleTimeString([], opts)} – ${end.toLocaleTimeString([], opts)}`;
-  }
+  $effect(() => {
+    sidemenu.current = {
+      title: selectedDateLabel || 'Agenda',
+      sections: [
+        {
+          label: 'Agenda',
+          items: selectedDayEvents.map((ev) => ({
+            id: String(ev.id),
+            label: ev.summary,
+            sub: `${eventTime(ev)}${ev.location ? ` · ${ev.location}` : ''}`,
+            dot: calendarColor(ev.calendarId)
+          }))
+        },
+        {
+          label: 'Calendars',
+          items: calendars.map((cal) => ({
+            id: `calendar-${cal.id}`,
+            label: cal.name,
+            sub: cal.source,
+            dot: cal.color,
+            disabled: true
+          }))
+        }
+      ],
+      footer: { label: 'Today' },
+      onselect: () => {},
+      onfooter: goToday
+    };
+    return () => {
+      sidemenu.current = null;
+    };
+  });
 
   onMount(() => {
     let cancelled = false;
@@ -126,10 +160,11 @@
   });
 </script>
 
-<div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)_300px] gap-3 max-[940px]:grid-cols-1">
-  <Card class="overflow-hidden">
+<div class="h-full">
+  <Card class="h-full overflow-hidden">
     <div class="flex h-12 shrink-0 items-center gap-2 px-3.5">
       <h2 class="font-display text-base font-semibold tracking-tight">{monthLabel}</h2>
+      <span class="hidden truncate text-xs text-muted-foreground sm:inline">{selectedDateLabel}</span>
       <div class="ml-auto flex items-center gap-1">
         <Button variant="outline" size="sm" onclick={goToday}>Today</Button>
         <Button variant="ghost" size="icon-sm" onclick={() => shiftMonth(-1)} aria-label="Previous month" title="Previous month">
@@ -188,48 +223,5 @@
         {/each}
       </div>
     {/if}
-  </Card>
-
-  <Card class="overflow-hidden max-[940px]:hidden">
-    <div class="shrink-0 px-4 py-3 pb-2">
-      <h3 class="font-display text-base font-semibold">{selectedDateLabel}</h3>
-      <p class="mt-0.5 text-xs text-muted-foreground">
-        {selectedDayEvents.length === 0
-          ? 'Nothing scheduled'
-          : `${selectedDayEvents.length} ${selectedDayEvents.length === 1 ? 'event' : 'events'}`}
-      </p>
-    </div>
-
-    <div class="min-h-0 flex-1 overflow-y-auto p-2">
-      {#if selectedDayEvents.length === 0}
-        <p class="px-2 py-6 text-center text-xs leading-relaxed text-muted-foreground">
-          Pick another day to see its schedule.
-        </p>
-      {:else}
-        {#each selectedDayEvents as ev (ev.id)}
-          <div class="mb-2 rounded-lg bg-background/40 p-3 last:mb-0">
-            <div class="flex items-start gap-2">
-              <span class="mt-1.5 size-2 shrink-0 rounded-full" style:background={calendarColor(ev.calendarId)}></span>
-              <div class="min-w-0">
-                <p class="text-[13px] leading-snug font-medium">{ev.summary}</p>
-                <p class="mt-0.5 text-xs text-muted-foreground">
-                  {eventTime(ev)}{#if ev.location} · {ev.location}{/if}
-                </p>
-              </div>
-            </div>
-          </div>
-        {/each}
-      {/if}
-    </div>
-
-    <div class="shrink-0 px-3.5 py-2.5">
-      <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-        {#each calendars as cal (cal.id)}
-          <span class="inline-flex items-center gap-1.5">
-            <span class="size-2 rounded-full" style:background={cal.color}></span>{cal.name}
-          </span>
-        {/each}
-      </div>
-    </div>
   </Card>
 </div>

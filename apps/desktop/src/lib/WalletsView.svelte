@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { backend } from './backend';
   import type { Wallet } from './types';
+  import { sidemenu } from './sidemenu.svelte';
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
   import Input from './components/ui/Input.svelte';
@@ -21,6 +22,7 @@
 
   let wallets = $state<Wallet[]>([]);
   let loading = $state(true);
+  let showForm = $state(false);
   let chain = $state('btc');
   let address = $state('');
   let label = $state('');
@@ -38,14 +40,32 @@
     return CHAINS.find((c) => c.id === id)?.label ?? 'Other';
   }
 
+  function shortAddress(value: string): string {
+    return value.length <= 18 ? value : `${value.slice(0, 9)}…${value.slice(-6)}`;
+  }
+
   function errorText(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
   }
 
+  async function copy(wallet: Wallet) {
+    try {
+      await navigator.clipboard.writeText(wallet.address);
+      copiedId = wallet.id;
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copiedId = null;
+      }, 1500);
+      error = null;
+    } catch {
+      error = 'Clipboard is not available in this window.';
+    }
+  }
+
   async function add(event: SubmitEvent) {
     event.preventDefault();
-    const addr = address.trim();
-    if (!addr) {
+    const trimmed = address.trim();
+    if (!trimmed) {
       error = 'Enter a wallet address.';
       return;
     }
@@ -55,7 +75,7 @@
     try {
       await backend.addWallet({
         chain,
-        address: addr,
+        address: trimmed,
         label: label.trim(),
         notes: notes.trim()
       });
@@ -63,6 +83,7 @@
       address = '';
       label = '';
       notes = '';
+      showForm = false;
     } catch (err) {
       error = errorText(err);
     } finally {
@@ -79,19 +100,31 @@
     }
   }
 
-  async function copy(wallet: Wallet) {
-    try {
-      await navigator.clipboard.writeText(wallet.address);
-      copiedId = wallet.id;
-      if (copyTimer) clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => {
-        copiedId = null;
-      }, 1500);
-      error = null;
-    } catch {
-      error = 'Clipboard is not available in this window.';
-    }
-  }
+  $effect(() => {
+    sidemenu.current = {
+      title: wallets.length === 0 ? 'Wallets' : `${wallets.length} addresses`,
+      sections: [
+        {
+          label: 'Watch-only',
+          items: wallets.map((wallet) => ({
+            id: String(wallet.id),
+            label: wallet.label || chainLabel(wallet.chain),
+            sub: `${chainShort(wallet.chain)} · ${shortAddress(wallet.address)}`,
+            active: copiedId === wallet.id
+          }))
+        }
+      ],
+      footer: { label: 'Add address' },
+      onselect: (id) => {
+        const wallet = wallets.find((w) => String(w.id) === id);
+        if (wallet) void copy(wallet);
+      },
+      onfooter: () => (showForm = true)
+    };
+    return () => {
+      sidemenu.current = null;
+    };
+  });
 
   onMount(() => {
     let cancelled = false;
@@ -125,79 +158,106 @@
           private keys, never signs transactions, and has no keys to lose.
         </p>
       </div>
+      <Button variant="secondary" size="sm" class="ml-auto shrink-0" onclick={() => (showForm = true)}>
+        <Icon name="plus" size={14} /> Add address
+      </Button>
     </div>
   </Card>
 
-  <div class="grid shrink-0 gap-3 lg:grid-cols-[minmax(0,1fr)_330px]">
-    <Card class="overflow-hidden">
-      <div class="flex shrink-0 items-center justify-between px-4 py-3 pb-2">
-        <h3 class="font-display text-base font-semibold">Saved addresses</h3>
-        <Badge variant="secondary">{wallets.length}</Badge>
-      </div>
+  {#if error}
+    <p class="shrink-0 text-xs text-destructive" role="alert">{error}</p>
+  {/if}
 
-      <div class="p-2">
-        {#if loading}
-          <p class="px-3 py-8 text-center text-xs text-muted-foreground">Loading…</p>
-        {:else if wallets.length === 0}
-          <div class="flex flex-col items-center gap-1 px-4 py-10 text-center">
-            <div class="mb-1 flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-              <Icon name="wallet" size={18} />
-            </div>
-            <p class="font-display text-[15px] font-medium">No addresses saved</p>
-            <p class="max-w-60 text-xs leading-relaxed text-muted-foreground">
-              Add a public address on the right to keep it handy. Nothing here can move funds.
-            </p>
-          </div>
-        {:else}
-          {#each wallets as wallet (wallet.id)}
-            <div class="group flex items-start gap-3 rounded-lg p-2.5 transition-colors hover:bg-accent/50">
-              <div class="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-[10px] font-semibold tracking-wide text-muted-foreground">
-                {chainShort(wallet.chain)}
-              </div>
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <p class="truncate text-[13px] font-medium">{wallet.label || chainLabel(wallet.chain)}</p>
-                  <Badge variant="outline">{chainLabel(wallet.chain)}</Badge>
-                </div>
-                <button
-                  type="button"
-                  class="mt-1 flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-left font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
-                  onclick={() => void copy(wallet)}
-                  title="Copy address"
-                  aria-label="Copy address"
-                >
-                  <span class="truncate">{wallet.address}</span>
-                  <span class="shrink-0">
-                    {#if copiedId === wallet.id}
-                      <Icon name="check" size={13} />
-                    {:else}
-                      <Icon name="copy" size={13} />
-                    {/if}
-                  </span>
-                </button>
-                {#if wallet.notes}
-                  <p class="mt-1 text-xs leading-snug text-muted-foreground">{wallet.notes}</p>
-                {/if}
-              </div>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                class="opacity-60 hover:text-destructive group-hover:opacity-100"
-                onclick={() => void remove(wallet.id)}
-                aria-label="Remove address"
-                title="Remove"
-              >
-                <Icon name="trash" size={14} />
-              </Button>
-            </div>
-          {/each}
-        {/if}
+  {#if loading}
+    <Card class="shrink-0 p-8">
+      <p class="text-center text-xs text-muted-foreground">Loading…</p>
+    </Card>
+  {:else if wallets.length === 0}
+    <Card class="shrink-0 p-10">
+      <div class="flex flex-col items-center gap-1 text-center">
+        <div class="mb-1 flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+          <Icon name="wallet" size={18} />
+        </div>
+        <p class="font-display text-[15px] font-medium">No addresses saved</p>
+        <p class="max-w-64 text-xs leading-relaxed text-muted-foreground">
+          Add a public address to keep it handy. Nothing here can move funds.
+        </p>
       </div>
     </Card>
+  {:else}
+    <div class="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      {#each wallets as wallet (wallet.id)}
+        <Card class="group p-3.5">
+          <div class="flex items-start gap-2.5">
+            <div class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-background/60 text-[10px] font-semibold tracking-wide text-muted-foreground">
+              {chainShort(wallet.chain)}
+            </div>
+            <div class="min-w-0 flex-1">
+              <p class="truncate text-[13px] font-medium">{wallet.label || chainLabel(wallet.chain)}</p>
+              <div class="mt-1">
+                <Badge variant="outline">{chainLabel(wallet.chain)}</Badge>
+              </div>
+            </div>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="opacity-50 hover:text-destructive group-hover:opacity-100"
+              onclick={() => void remove(wallet.id)}
+              aria-label="Remove address"
+              title="Remove"
+            >
+              <Icon name="trash" size={14} />
+            </Button>
+          </div>
 
-    <Card class="shrink-0 p-4">
-      <h3 class="font-display text-base font-semibold">Add address</h3>
-      <form class="mt-3 space-y-3" onsubmit={add}>
+          <button
+            type="button"
+            class="mt-3 flex w-full cursor-pointer items-center gap-1.5 rounded-md bg-background/60 px-2.5 py-2 text-left font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+            onclick={() => void copy(wallet)}
+            title="Copy address"
+            aria-label="Copy address"
+          >
+            <span class="truncate">{wallet.address}</span>
+            <span class="ml-auto shrink-0">
+              {#if copiedId === wallet.id}
+                <Icon name="check" size={13} />
+              {:else}
+                <Icon name="copy" size={13} />
+              {/if}
+            </span>
+          </button>
+
+          {#if wallet.notes}
+            <p class="mt-2.5 text-xs leading-snug text-muted-foreground">{wallet.notes}</p>
+          {/if}
+        </Card>
+      {/each}
+    </div>
+  {/if}
+</div>
+
+{#if showForm}
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <div
+      class="w-full max-w-md rounded-xl border border-border/50 bg-card p-5 text-card-foreground shadow-[0_20px_50px_-20px_rgba(0,0,0,0.8)]"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="add-address-title"
+      tabindex="-1"
+    >
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <h2 id="add-address-title" class="font-display text-lg font-semibold">Add address</h2>
+          <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+            Public address only — never a seed phrase or private key.
+          </p>
+        </div>
+        <Button variant="ghost" size="icon-sm" onclick={() => (showForm = false)} aria-label="Close">
+          <Icon name="close" size={16} />
+        </Button>
+      </div>
+
+      <form class="mt-4 space-y-3" onsubmit={add}>
         <label class="block">
           <span class="mb-1.5 block text-xs font-medium">Chain</span>
           <select
@@ -249,10 +309,13 @@
           <p class="text-xs text-destructive" role="alert">{error}</p>
         {/if}
 
-        <Button type="submit" class="w-full" disabled={saving || !address.trim()}>
-          {saving ? 'Saving…' : 'Save address'}
-        </Button>
+        <div class="flex justify-end gap-2 pt-1">
+          <Button variant="outline" onclick={() => (showForm = false)}>Cancel</Button>
+          <Button type="submit" disabled={saving || !address.trim()}>
+            {saving ? 'Saving…' : 'Save address'}
+          </Button>
+        </div>
       </form>
-    </Card>
+    </div>
   </div>
-</div>
+{/if}

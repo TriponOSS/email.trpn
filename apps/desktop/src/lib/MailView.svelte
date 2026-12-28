@@ -1,28 +1,34 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { backend } from './backend';
-  import type { Account, Folder, FolderRole, MessageBody, MessageSummary, ProviderPreset } from './types';
+  import type { Account, Folder, MessageBody, MessageSummary } from './types';
   import { avatarTint, formatBytes, formatFullDate, formatTime, initials } from './format';
+  import { sidemenu } from './sidemenu.svelte';
   import { cn } from './cn';
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
-  import Badge from './components/ui/Badge.svelte';
   import Input from './components/ui/Input.svelte';
   import Card from './components/ui/Card.svelte';
 
   interface Props {
     accounts: Account[];
     activeAccountId: number | null;
-    onaccountchange: (id: number) => void;
-    onaccounts: (accounts: Account[]) => void;
+    folders: Folder[];
+    activeFolderId: number | null;
+    onfolderchange: (id: number) => void;
+    onaddaccount: () => void;
+    onrefreshfolders: () => void;
   }
 
-  let { accounts, activeAccountId, onaccountchange, onaccounts }: Props = $props();
+  let {
+    accounts,
+    activeAccountId,
+    folders,
+    activeFolderId,
+    onfolderchange,
+    onaddaccount,
+    onrefreshfolders
+  }: Props = $props();
 
-  let providers = $state<ProviderPreset[]>([]);
-  let loadedAccountId = $state<number | null>(null);
-  let folders = $state<Folder[]>([]);
-  let activeFolderId = $state<number | null>(null);
   let messages = $state<MessageSummary[]>([]);
   let selectedId = $state<number | null>(null);
   let selected = $state<MessageBody | null>(null);
@@ -31,65 +37,34 @@
   let searching = $state(false);
   let loading = $state(true);
   let error = $state<string | null>(null);
-
-  let showAdd = $state(false);
-  let addEmail = $state('');
-  let addName = $state('');
-  let addProvider = $state('google');
-  let addError = $state<string | null>(null);
-  let adding = $state(false);
+  let loadedFolderId = $state<number | null>(null);
 
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const activeAccount = $derived(accounts.find((a) => a.id === activeAccountId) ?? null);
   const activeFolder = $derived(folders.find((f) => f.id === activeFolderId) ?? null);
   const shown = $derived(searching ? searchHits : messages);
-  const providerNote = $derived(providers.find((p) => p.id === addProvider) ?? null);
   const paragraphs = $derived(
     (selected?.bodyText ?? '').split(/\n{2,}/).filter((p) => p.trim().length > 0)
   );
-
-  function iconForRole(role: FolderRole): string {
-    switch (role) {
-      case 'inbox':
-        return 'inbox';
-      case 'sent':
-        return 'sent';
-      case 'drafts':
-        return 'draft';
-      case 'archive':
-        return 'archive';
-      case 'trash':
-        return 'trash';
-      case 'spam':
-        return 'spam';
-      default:
-        return 'folder';
-    }
-  }
 
   function errorText(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
   }
 
-  async function loadAccount(id: number) {
-    loadedAccountId = id;
-    loading = true;
+  function closeReader() {
     selectedId = null;
     selected = null;
+  }
+
+  async function loadFolder(id: number) {
+    loadedFolderId = id;
+    loading = true;
+    closeReader();
     searching = false;
     query = '';
     searchHits = [];
     try {
-      folders = await backend.listFolders(id);
-      const preferred = folders.find((f) => f.role === 'inbox') ?? folders[0];
-      if (preferred) {
-        activeFolderId = preferred.id;
-        messages = await backend.listMessages(preferred.id);
-      } else {
-        activeFolderId = null;
-        messages = [];
-      }
+      messages = await backend.listMessages(id);
     } catch (err) {
       error = errorText(err);
     } finally {
@@ -98,35 +73,41 @@
   }
 
   $effect(() => {
-    const id = activeAccountId;
-    if (id === null) {
-      loadedAccountId = null;
-      folders = [];
-      activeFolderId = null;
+    const accountId = activeAccountId;
+    const folderId = activeFolderId;
+    if (accountId === null || folderId === null) {
+      loadedFolderId = null;
       messages = [];
-      selectedId = null;
-      selected = null;
       loading = false;
+      closeReader();
       return;
     }
-    if (id !== loadedAccountId) {
-      void loadAccount(id);
+    if (folderId !== loadedFolderId) {
+      void loadFolder(folderId);
     }
   });
 
-  async function selectFolder(folder: Folder) {
-    activeFolderId = folder.id;
-    selectedId = null;
-    selected = null;
-    searching = false;
-    query = '';
-    searchHits = [];
-    try {
-      messages = await backend.listMessages(folder.id);
-    } catch (err) {
-      error = errorText(err);
-    }
-  }
+  $effect(() => {
+    sidemenu.current = {
+      title: activeFolder?.name ?? 'Folders',
+      sections: [
+        {
+          items: folders.map((folder) => ({
+            id: String(folder.id),
+            label: folder.name,
+            badge: folder.unread > 0 ? folder.unread : undefined,
+            active: folder.id === activeFolderId
+          }))
+        }
+      ],
+      footer: { label: 'Add account' },
+      onselect: (id) => onfolderchange(Number(id)),
+      onfooter: onaddaccount
+    };
+    return () => {
+      sidemenu.current = null;
+    };
+  });
 
   async function selectMessage(summary: MessageSummary) {
     selectedId = summary.id;
@@ -139,16 +120,15 @@
         const patch = (m: MessageSummary) => (m.id === body.id ? { ...m, isRead: true } : m);
         messages = messages.map(patch);
         searchHits = searchHits.map(patch);
-        if (activeAccountId !== null) folders = await backend.listFolders(activeAccountId);
+        onrefreshfolders();
       }
     } catch (err) {
       error = errorText(err);
     }
   }
 
-  function closeReader() {
-    selectedId = null;
-    selected = null;
+  function starSelected() {
+    if (selected) void toggleStar(selected.id, selected.isStarred);
   }
 
   async function toggleStar(id: number, starred: boolean) {
@@ -164,10 +144,6 @@
     }
   }
 
-  function starSelected() {
-    if (selected) void toggleStar(selected.id, selected.isStarred);
-  }
-
   async function toggleSelectedRead() {
     const current = selected;
     if (!current) return;
@@ -178,7 +154,7 @@
       const patch = (m: MessageSummary) => (m.id === current.id ? { ...m, isRead: next } : m);
       messages = messages.map(patch);
       searchHits = searchHits.map(patch);
-      if (activeAccountId !== null) folders = await backend.listFolders(activeAccountId);
+      onrefreshfolders();
     } catch (err) {
       error = errorText(err);
     }
@@ -211,120 +187,9 @@
       void selectMessage(summary);
     }
   }
-
-  function openAdd() {
-    addError = null;
-    showAdd = true;
-  }
-
-  async function submitAdd(event: SubmitEvent) {
-    event.preventDefault();
-    if (adding) return;
-    adding = true;
-    addError = null;
-    try {
-      const created = await backend.addAccount({
-        email: addEmail,
-        displayName: addName,
-        provider: addProvider
-      });
-      const nextAccounts = await backend.listAccounts();
-      onaccounts(nextAccounts);
-      showAdd = false;
-      addEmail = '';
-      addName = '';
-      onaccountchange(created.id);
-    } catch (err) {
-      addError = errorText(err);
-    } finally {
-      adding = false;
-    }
-  }
-
-  onMount(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const provs = await backend.listProviders();
-        if (cancelled) return;
-        providers = provs;
-        if (provs.length > 0 && !provs.some((p) => p.id === addProvider)) {
-          addProvider = provs[0].id;
-        }
-      } catch (err) {
-        if (!cancelled) error = errorText(err);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  });
 </script>
 
 <div class={cn('mail-grid', selected && 'has-selection')}>
-  <!-- Folders -->
-  <Card class="folders overflow-hidden">
-    <div class="shrink-0 p-2.5 pb-2">
-      {#if activeAccount}
-        <div class="flex items-center gap-2.5">
-          <div
-            class="flex size-8 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
-            style:background={avatarTint(activeAccount.email)}
-          >
-            {initials(activeAccount.displayName, activeAccount.email)}
-          </div>
-          <div class="min-w-0 flex-1">
-            <p class="truncate text-[13px] leading-tight font-medium">
-              {activeAccount.displayName || activeAccount.email}
-            </p>
-            <p class="truncate text-[11px] text-muted-foreground">{activeAccount.email}</p>
-          </div>
-        </div>
-        {#if activeAccount.kind === 'protonApi'}
-          <p class="mt-2 rounded-md bg-primary/10 px-2 py-1.5 text-[11px] leading-snug text-primary">
-            Proton free plan via unofficial API. May break without notice.
-          </p>
-        {/if}
-      {:else}
-        <p class="text-[13px] font-medium">No account yet</p>
-        <p class="mt-0.5 text-[11px] text-muted-foreground">Add a provider to get started.</p>
-      {/if}
-    </div>
-
-    <div class="min-h-0 flex-1 overflow-y-auto p-1.5">
-      {#each folders as folder (folder.id)}
-        <button
-          type="button"
-          class={cn(
-            'flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-            folder.id === activeFolderId
-              ? 'bg-accent font-medium text-accent-foreground'
-              : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
-          )}
-          onclick={() => void selectFolder(folder)}
-        >
-          <Icon name={iconForRole(folder.role)} size={15} />
-          <span class="flex-1 truncate">{folder.name}</span>
-          {#if folder.unread > 0}
-            <Badge
-              variant={folder.id === activeFolderId ? 'default' : 'secondary'}
-              class="h-4 min-w-5 justify-center px-1 text-[10px]"
-            >
-              {folder.unread}
-            </Badge>
-          {/if}
-        </button>
-      {/each}
-    </div>
-
-    <div class="shrink-0 p-2 pt-1">
-      <Button variant="secondary" size="sm" class="w-full" onclick={openAdd}>
-        <Icon name="plus" size={14} /> Add account
-      </Button>
-    </div>
-  </Card>
-
-  <!-- Message list -->
   <Card class="list overflow-hidden">
     <div class="flex shrink-0 items-center gap-1.5 p-2.5 pb-2">
       <div class="relative flex-1">
@@ -352,8 +217,10 @@
       {/if}
     </div>
 
-    <div class="flex shrink-0 items-center justify-between px-3 py-2 text-[11px] text-muted-foreground">
-      <span class="truncate font-medium">{searching ? 'Search results' : (activeFolder?.name ?? 'Messages')}</span>
+    <div class="flex shrink-0 items-center justify-between px-3.5 py-2 text-[11px] text-muted-foreground">
+      <span class="truncate font-medium">
+        {searching ? 'Search results' : (activeFolder?.name ?? 'Messages')}
+      </span>
       <span>{shown.length} {shown.length === 1 ? 'message' : 'messages'}</span>
     </div>
 
@@ -364,7 +231,7 @@
         <p class="px-4 py-8 text-center text-xs text-destructive" role="alert">{error}</p>
       {:else if shown.length === 0}
         <div class="flex flex-col items-center gap-1 px-6 py-12 text-center">
-          <p class="text-[13px] font-medium">{searching ? 'No matches' : 'Nothing here'}</p>
+          <p class="font-display text-[15px] font-medium">{searching ? 'No matches' : 'Nothing here'}</p>
           <p class="text-xs leading-relaxed text-muted-foreground">
             {searching ? 'Try a different search term.' : 'Messages appear here once this folder has mail.'}
           </p>
@@ -447,7 +314,6 @@
     </div>
   </Card>
 
-  <!-- Reader -->
   <Card class="reader overflow-hidden">
     {#if selected}
       <div class="flex h-12 shrink-0 items-center gap-1 px-2 py-1">
@@ -519,9 +385,7 @@
           {#if selected.attachments.length > 0}
             <div class="mt-4 flex flex-wrap gap-2">
               {#each selected.attachments as att (att.id)}
-                <span
-                  class="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/40 px-2.5 py-1.5 text-xs"
-                >
+                <span class="inline-flex items-center gap-1.5 rounded-md bg-background/50 px-2.5 py-1.5 text-xs">
                   <Icon name="attach" size={13} />
                   <span class="max-w-48 truncate">{att.filename}</span>
                   <span class="text-muted-foreground">{formatBytes(att.size)}</span>
@@ -551,103 +415,18 @@
           <Icon name="mailOpen" size={20} />
         </div>
         {#if accounts.length === 0}
-          <p class="text-sm font-medium">No accounts yet</p>
+          <p class="font-display text-base font-medium">No accounts yet</p>
           <p class="max-w-64 text-xs leading-relaxed text-muted-foreground">
             Add Google, Microsoft, Proton, or any IMAP/SMTP provider to start.
           </p>
-          <Button variant="secondary" size="sm" class="mt-1" onclick={openAdd}>
+          <Button variant="secondary" size="sm" class="mt-1" onclick={onaddaccount}>
             <Icon name="plus" size={14} /> Add account
           </Button>
         {:else}
-          <p class="text-sm font-medium">Select a message</p>
+          <p class="font-display text-base font-medium">Select a message</p>
           <p class="text-xs text-muted-foreground">Pick a conversation from the list to read it.</p>
         {/if}
       </div>
     {/if}
   </Card>
 </div>
-
-{#if showAdd}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-    <div
-      class="w-full max-w-md rounded-xl border border-border bg-card p-5 text-card-foreground shadow-2xl"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="add-account-title"
-      tabindex="-1"
-    >
-      <div class="flex items-start justify-between gap-3">
-        <div>
-          <h2 id="add-account-title" class="font-display text-lg font-semibold">Add account</h2>
-          <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
-            Saved locally as an account record. Mail sync (IMAP, OAuth2, Proton) is wired in M1.
-          </p>
-        </div>
-        <Button variant="ghost" size="icon-sm" onclick={() => (showAdd = false)} aria-label="Close">
-          <Icon name="close" size={16} />
-        </Button>
-      </div>
-
-      <form class="mt-4 space-y-3" onsubmit={submitAdd}>
-        <label class="block">
-          <span class="mb-1.5 block text-xs font-medium">Provider</span>
-          <select
-            bind:value={addProvider}
-            class="h-9 w-full rounded-md border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
-          >
-            {#each providers as p (p.id)}
-              <option value={p.id}>{p.label}</option>
-            {/each}
-          </select>
-        </label>
-
-        {#if providerNote}
-          <div class="rounded-md border border-border bg-background/50 p-3 text-xs leading-relaxed text-muted-foreground">
-            <p>{providerNote.notes}</p>
-            {#if providerNote.imapHost}
-              <p class="mt-1.5 font-mono text-[11px] text-foreground/70">
-                IMAP {providerNote.imapHost}:{providerNote.imapPort} · SMTP {providerNote.smtpHost}:{providerNote.smtpPort}
-              </p>
-            {/if}
-            {#if providerNote.experimental}
-              <p class="mt-1.5 text-primary">Experimental — uses an unofficial API.</p>
-            {/if}
-          </div>
-        {/if}
-
-        <label class="block">
-          <span class="mb-1.5 block text-xs font-medium">Email address</span>
-          <Input
-            type="email"
-            required
-            value={addEmail}
-            oninput={(e) => (addEmail = e.currentTarget.value)}
-            placeholder="you@example.com"
-            autocomplete="email"
-          />
-        </label>
-
-        <label class="block">
-          <span class="mb-1.5 block text-xs font-medium">Display name</span>
-          <Input
-            value={addName}
-            oninput={(e) => (addName = e.currentTarget.value)}
-            placeholder="Optional"
-            autocomplete="name"
-          />
-        </label>
-
-        {#if addError}
-          <p class="text-xs text-destructive" role="alert">{addError}</p>
-        {/if}
-
-        <div class="flex justify-end gap-2 pt-1">
-          <Button variant="outline" onclick={() => (showAdd = false)}>Cancel</Button>
-          <Button type="submit" disabled={adding || !addEmail.trim()}>
-            {adding ? 'Saving…' : 'Save account'}
-          </Button>
-        </div>
-      </form>
-    </div>
-  </div>
-{/if}

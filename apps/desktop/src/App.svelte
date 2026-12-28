@@ -6,14 +6,42 @@
   import CalendarView from './lib/CalendarView.svelte';
   import NotesView from './lib/NotesView.svelte';
   import WalletsView from './lib/WalletsView.svelte';
+  import AddAccountDialog from './lib/AddAccountDialog.svelte';
   import { backend, demoMode } from './lib/backend';
-  import type { Account, AppInfo, ViewId } from './lib/types';
+  import type { Account, AppInfo, Folder, ProviderPreset, ViewId } from './lib/types';
 
   let view = $state<ViewId>('mail');
   let theme = $state<'light' | 'dark'>('dark');
   let appInfo = $state<AppInfo>({ name: 'trpn.mail', version: '0.1.0' });
   let accounts = $state<Account[]>([]);
   let activeAccountId = $state<number | null>(null);
+  let folders = $state<Folder[]>([]);
+  let activeFolderId = $state<number | null>(null);
+  let providers = $state<ProviderPreset[]>([]);
+  let showAddAccount = $state(false);
+  let loadedFoldersFor = $state<number | null>(null);
+
+  async function loadFolders(accountId: number) {
+    loadedFoldersFor = accountId;
+    const loaded = await backend.listFolders(accountId);
+    if (activeAccountId !== accountId) return;
+    folders = loaded;
+    const preferred = loaded.find((f) => f.role === 'inbox') ?? loaded[0] ?? null;
+    if (activeFolderId === null || !loaded.some((f) => f.id === activeFolderId)) {
+      activeFolderId = preferred?.id ?? null;
+    }
+  }
+
+  $effect(() => {
+    const id = activeAccountId;
+    if (id === null) {
+      loadedFoldersFor = null;
+      folders = [];
+      activeFolderId = null;
+      return;
+    }
+    if (id !== loadedFoldersFor) void loadFolders(id);
+  });
 
   function applyTheme(next: 'light' | 'dark') {
     theme = next;
@@ -27,6 +55,7 @@
 
   function switchAccount(id: number) {
     activeAccountId = id;
+    activeFolderId = null;
     view = 'mail';
   }
 
@@ -41,17 +70,19 @@
 
     void (async () => {
       try {
-        const info = await backend.appInfo();
-        appInfo = info;
+        appInfo = await backend.appInfo();
       } catch {
         // Keep the built-in defaults.
       }
       try {
+        providers = await backend.listProviders();
+      } catch {
+        providers = [];
+      }
+      try {
         const loaded = await backend.listAccounts();
         accounts = loaded;
-        if (activeAccountId === null && loaded.length > 0) {
-          activeAccountId = loaded[0].id;
-        }
+        if (activeAccountId === null && loaded.length > 0) activeAccountId = loaded[0].id;
       } catch {
         // Mail view surfaces load errors in place.
       }
@@ -98,8 +129,13 @@
         <MailView
           {accounts}
           {activeAccountId}
-          onaccountchange={switchAccount}
-          onaccounts={(next) => (accounts = next)}
+          {folders}
+          {activeFolderId}
+          onfolderchange={(id) => (activeFolderId = id)}
+          onaddaccount={() => (showAddAccount = true)}
+          onrefreshfolders={() => {
+            if (activeAccountId !== null) void loadFolders(activeAccountId);
+          }}
         />
       {:else if view === 'calendar'}
         <CalendarView />
@@ -111,3 +147,14 @@
     </main>
   </div>
 </div>
+
+{#if showAddAccount}
+  <AddAccountDialog
+    {providers}
+    onclose={() => (showAddAccount = false)}
+    oncreated={async (account) => {
+      accounts = await backend.listAccounts();
+      switchAccount(account.id);
+    }}
+  />
+{/if}

@@ -2,6 +2,7 @@
   import Icon from './Icon.svelte';
   import { cn } from './cn';
   import { avatarTint, initials } from './format';
+  import { sidemenu } from './sidemenu.svelte';
   import type { Account, ViewId } from './types';
 
   interface Props {
@@ -15,6 +16,7 @@
   let { view, accounts, activeAccountId, onchange, onaccountchange }: Props = $props();
 
   let menuOpen = $state(false);
+  let sectionOpen = $state(false);
 
   const items: Array<{ id: ViewId; icon: string; label: string; key: string }> = [
     { id: 'mail', icon: 'mail', label: 'Mail', key: 'Ctrl+1' },
@@ -26,10 +28,21 @@
   const activeAccount = $derived(
     accounts.find((a) => a.id === activeAccountId) ?? accounts[0] ?? null
   );
+  const section = $derived(sidemenu.current);
 
   function pick(id: number) {
     menuOpen = false;
     onaccountchange(id);
+  }
+
+  function pickItem(id: string) {
+    sectionOpen = false;
+    sidemenu.current?.onselect(id);
+  }
+
+  function runFooter() {
+    sectionOpen = false;
+    sidemenu.current?.onfooter?.();
   }
 </script>
 
@@ -60,6 +73,90 @@
       </button>
     {/each}
   </nav>
+
+  {#if section}
+    <div class="relative mt-1">
+      <button
+        type="button"
+        class="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 text-left text-[13px] font-medium text-muted-foreground transition-colors outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 max-[900px]:justify-center max-[900px]:px-0"
+        onclick={() => (sectionOpen = !sectionOpen)}
+        aria-expanded={sectionOpen}
+        aria-haspopup="menu"
+        title={section.title}
+      >
+        <span class="min-w-0 flex-1 truncate max-[900px]:hidden">{section.title}</span>
+        <Icon name="chevronDown" size={14} />
+      </button>
+
+      {#if sectionOpen}
+        <div
+          class="absolute top-full left-0 z-40 mt-1.5 max-h-96 w-full min-w-56 overflow-y-auto rounded-lg border border-border/50 bg-popover p-1 shadow-xl shadow-black/40"
+          role="menu"
+          aria-label={section.title}
+        >
+          {#each section.sections as group, index (index)}
+            {#if group.label}
+              <p class="px-2 pt-2 pb-1 text-[10px] font-medium text-muted-foreground/80">
+                {group.label}
+              </p>
+            {/if}
+            {#each group.items as item (item.id)}
+              <button
+                type="button"
+                role="menuitem"
+                disabled={item.disabled}
+                class={cn(
+                  'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors',
+                  item.disabled ? 'cursor-default' : 'cursor-pointer hover:bg-accent',
+                  item.active && 'bg-accent/60'
+                )}
+                onclick={() => {
+                  if (!item.disabled) pickItem(item.id);
+                }}
+              >
+                {#if item.dot}
+                  <span class="size-2 shrink-0 rounded-full" style:background={item.dot}></span>
+                {/if}
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate text-[13px]">{item.label}</span>
+                  {#if item.sub}
+                    <span class="block truncate text-[10px] text-muted-foreground">{item.sub}</span>
+                  {/if}
+                </span>
+                {#if item.badge}
+                  <span class="shrink-0 text-[10px] font-medium text-muted-foreground">{item.badge}</span>
+                {/if}
+                {#if item.active}
+                  <Icon name="check" size={13} />
+                {/if}
+              </button>
+            {/each}
+          {/each}
+
+          {#if section.footer}
+            <div class="my-1 h-px bg-border/60"></div>
+            <button
+              type="button"
+              role="menuitem"
+              class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent"
+              onclick={runFooter}
+            >
+              <Icon name="plus" size={15} />
+              <span class="flex-1 text-[13px]">{section.footer.label}</span>
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </div>
+  {/if}
+
+  {#if activeAccount?.kind === 'protonApi'}
+    <p
+      class="mt-1 rounded-lg bg-primary/10 px-2.5 py-2 text-[10px] leading-snug text-primary max-[900px]:hidden"
+    >
+      Proton free plan via unofficial API. May break without notice.
+    </p>
+  {/if}
 
   <div class="flex-1"></div>
 

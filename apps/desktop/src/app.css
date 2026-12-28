@@ -119,27 +119,17 @@
   scrollbar-color: color-mix(in oklab, var(--muted-foreground) 35%, transparent) transparent;
 }
 
-/* Mail view: three panes, collapsing folders then list as width shrinks. */
+/* Mail view: message list beside the reader, collapsing to one pane when narrow. */
 .mail-grid {
   display: grid;
   height: 100%;
   min-height: 0;
-  grid-template-columns: 208px minmax(280px, 360px) minmax(0, 1fr);
+  grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
   gap: 0.75rem;
 }
 
 .mail-grid .reader .back-btn {
   display: none;
-}
-
-@media (max-width: 1280px) {
-  .mail-grid {
-    grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
-  }
-
-  .mail-grid .folders {
-    display: none;
-  }
 }
 
 @media (max-width: 820px) {
