@@ -1098,9 +1098,17 @@ mod tests {
     fn messages_move_between_role_folders() {
         let store = Store::open_in_memory().unwrap();
         let account = store
-            .add_account("mara@example.com", "Mara", "custom", &AccountKind::Imap, None)
+            .add_account(
+                "mara@example.com",
+                "Mara",
+                "custom",
+                &AccountKind::Imap,
+                None,
+            )
             .unwrap();
-        let inbox = store.add_folder(account.id, "Inbox", &FolderRole::Inbox).unwrap();
+        let inbox = store
+            .add_folder(account.id, "Inbox", &FolderRole::Inbox)
+            .unwrap();
         let id = seed_message(&store, inbox.id);
 
         store.move_message(id, &FolderRole::Archive).unwrap();
