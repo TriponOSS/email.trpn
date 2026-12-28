@@ -213,6 +213,183 @@ pub struct AppInfo {
     pub version: String,
 }
 
+/// Which part of an incoming message a rule looks at.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleField {
+    From,
+    To,
+    Subject,
+    Body,
+}
+
+impl RuleField {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RuleField::From => "from",
+            RuleField::To => "to",
+            RuleField::Subject => "subject",
+            RuleField::Body => "body",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "to" => RuleField::To,
+            "subject" => RuleField::Subject,
+            "body" => RuleField::Body,
+            _ => RuleField::From,
+        }
+    }
+}
+
+/// How a rule compares a message against its value.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleOperator {
+    Contains,
+    Equals,
+    StartsWith,
+    EndsWith,
+}
+
+impl RuleOperator {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RuleOperator::Contains => "contains",
+            RuleOperator::Equals => "equals",
+            RuleOperator::StartsWith => "startsWith",
+            RuleOperator::EndsWith => "endsWith",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "equals" => RuleOperator::Equals,
+            "startsWith" => RuleOperator::StartsWith,
+            "endsWith" => RuleOperator::EndsWith,
+            _ => RuleOperator::Contains,
+        }
+    }
+
+    /// Case-insensitive comparison against an already lower-cased haystack.
+    pub fn matches(&self, haystack: &str, needle: &str) -> bool {
+        match self {
+            RuleOperator::Contains => haystack.contains(needle),
+            RuleOperator::Equals => haystack == needle,
+            RuleOperator::StartsWith => haystack.starts_with(needle),
+            RuleOperator::EndsWith => haystack.ends_with(needle),
+        }
+    }
+}
+
+/// What a rule does when it matches.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleAction {
+    MoveToRole,
+    Star,
+    MarkRead,
+    Delete,
+}
+
+impl RuleAction {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RuleAction::MoveToRole => "moveToRole",
+            RuleAction::Star => "star",
+            RuleAction::MarkRead => "markRead",
+            RuleAction::Delete => "delete",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "star" => RuleAction::Star,
+            "markRead" => RuleAction::MarkRead,
+            "delete" => RuleAction::Delete,
+            _ => RuleAction::MoveToRole,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Rule {
+    pub id: i64,
+    pub name: String,
+    pub enabled: bool,
+    pub field: RuleField,
+    pub operator: RuleOperator,
+    pub value: String,
+    pub action: RuleAction,
+    /// Folder role for `moveToRole` rules, ignored otherwise.
+    pub action_value: Option<String>,
+    pub position: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleInput {
+    pub id: Option<i64>,
+    pub name: String,
+    pub enabled: bool,
+    pub field: RuleField,
+    pub operator: RuleOperator,
+    pub value: String,
+    pub action: RuleAction,
+    pub action_value: Option<String>,
+    pub position: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Contact {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+    pub organization: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactInput {
+    pub id: Option<i64>,
+    pub name: String,
+    pub email: String,
+    pub organization: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Signature {
+    pub id: i64,
+    pub account_id: Option<i64>,
+    pub name: String,
+    pub body: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SignatureInput {
+    pub id: Option<i64>,
+    pub account_id: Option<i64>,
+    pub name: String,
+    pub body: String,
+    pub is_default: bool,
+}
+
+/// A key/value pair from the local settings table.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Setting {
+    pub key: String,
+    pub value: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

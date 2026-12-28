@@ -6,12 +6,18 @@ use trpn_core::{
     FolderRole, MessageBody, MessageSummary, Note, NoteInput,
 };
 
+mod people;
+mod rules;
+mod settings;
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Invalid(String),
 }
 
 const SUMMARY_SELECT: &str = "SELECT m.id, m.account_id, m.folder_id, m.thread_id, m.from_name, m.from_email, m.subject, m.snippet, m.date, m.is_read, m.is_starred, m.has_attachments, a.email, f.name FROM messages m JOIN accounts a ON a.id = m.account_id JOIN folders f ON f.id = m.folder_id";
@@ -172,6 +178,97 @@ END;
 
 "#;
 
+
+const MIGRATION_002: &str = r#"
+ALTER TABLE outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE outbox ADD COLUMN last_attempt INTEGER;
+ALTER TABLE calendars ADD COLUMN url TEXT;
+ALTER TABLE calendars ADD COLUMN username TEXT;
+ALTER TABLE calendars ADD COLUMN sync_token TEXT;
+ALTER TABLE events ADD COLUMN description TEXT;
+ALTER TABLE events ADD COLUMN reminder_minutes INTEGER;
+ALTER TABLE folders ADD COLUMN last_sync INTEGER;
+
+CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE rules (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    field TEXT NOT NULL DEFAULT 'from',
+    operator TEXT NOT NULL DEFAULT 'contains',
+    value TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL DEFAULT 'moveToRole',
+    action_value TEXT,
+    position INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX idx_rules_position ON rules(position, id);
+
+CREATE TABLE contacts (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL,
+    organization TEXT,
+    notes TEXT
+);
+
+CREATE UNIQUE INDEX idx_contacts_email ON contacts(email);
+
+CREATE VIRTUAL TABLE contacts_fts USING fts5(
+    name, email,
+    content='contacts', content_rowid='id',
+    tokenize='unicode61'
+);
+
+CREATE TRIGGER contacts_ai AFTER INSERT ON contacts BEGIN
+    INSERT INTO contacts_fts(rowid, name, email) VALUES (new.id, new.name, new.email);
+END;
+
+CREATE TRIGGER contacts_ad AFTER DELETE ON contacts BEGIN
+    INSERT INTO contacts_fts(contacts_fts, rowid, name, email)
+    VALUES ('delete', old.id, old.name, old.email);
+END;
+
+CREATE TRIGGER contacts_au AFTER UPDATE ON contacts BEGIN
+    INSERT INTO contacts_fts(contacts_fts, rowid, name, email)
+    VALUES ('delete', old.id, old.name, old.email);
+    INSERT INTO contacts_fts(rowid, name, email) VALUES (new.id, new.name, new.email);
+END;
+
+CREATE TABLE signatures (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    is_default INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX idx_signatures_account ON signatures(account_id);
+"#;
+
+pub use settings::OutboxItem;
+
+/// Row payload for inserting attachment metadata discovered while parsing a message.
+pub struct NewAttachment<'a> {
+    pub message_id: i64,
+    pub filename: &'a str,
+    pub mime: &'a str,
+    pub size: i64,
+}
+
+/// A cached message's UID together with the flags stored for it locally.
+pub struct UidFlags {
+    pub message_id: i64,
+    pub uid: i64,
+    pub is_read: bool,
+    pub is_starred: bool,
+}
+
 /// Row payload for inserting a cached message.
 pub struct NewMessage<'a> {
     pub account_id: i64,
@@ -222,6 +319,10 @@ impl Store {
         if version < 1 {
             self.conn.execute_batch(MIGRATION_001)?;
             self.conn.pragma_update(None, "user_version", 1)?;
+        }
+        if version < 2 {
+            self.conn.execute_batch(MIGRATION_002)?;
+            self.conn.pragma_update(None, "user_version", 2)?;
         }
         Ok(())
     }
@@ -555,6 +656,185 @@ impl Store {
         }))
     }
 
+    /// Attach metadata for one parsed attachment part.
+    pub fn insert_attachment(&self, attachment: &NewAttachment<'_>) -> Result<i64, StoreError> {
+        self.conn.execute(
+            "INSERT INTO attachments (message_id, filename, mime, size) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                attachment.message_id,
+                attachment.filename,
+                attachment.mime,
+                attachment.size
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Local file holding an attachment's bytes, once it has been saved to disk.
+    pub fn attachment_blob(&self, id: i64) -> Result<Option<String>, StoreError> {
+        let path = self
+            .conn
+            .query_row(
+                "SELECT blob_path FROM attachments WHERE id = ?1",
+                params![id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        Ok(path.flatten())
+    }
+
+    /// Message an attachment belongs to.
+    pub fn attachment_owner(&self, id: i64) -> Result<Option<i64>, StoreError> {
+        let owner = self
+            .conn
+            .query_row(
+                "SELECT message_id FROM attachments WHERE id = ?1",
+                params![id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(owner)
+    }
+
+    pub fn set_attachment_blob(&self, id: i64, path: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE attachments SET blob_path = ?1 WHERE id = ?2",
+            params![path, id],
+        )?;
+        Ok(())
+    }
+
+    /// Metadata for one stored attachment.
+    pub fn attachment_meta(&self, id: i64) -> Result<Option<AttachmentMeta>, StoreError> {
+        let meta = self
+            .conn
+            .query_row(
+                "SELECT id, filename, mime, size FROM attachments WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok(AttachmentMeta {
+                        id: row.get(0)?,
+                        filename: row.get(1)?,
+                        mime: row.get(2)?,
+                        size: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(meta)
+    }
+
+    /// Ids of every cached message, for whole-mailbox passes such as rules.
+    pub fn all_message_ids(&self) -> Result<Vec<i64>, StoreError> {
+        let mut stmt = self.conn.prepare("SELECT id FROM messages ORDER BY id")?;
+        let out = stmt
+            .query_map([], |row| row.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(out)
+    }
+
+    /// UID of an attachment's message, when the message still has one.
+    pub fn attachment_uid(&self, id: i64) -> Result<Option<i64>, StoreError> {
+        let uid = self
+            .conn
+            .query_row(
+                "SELECT m.uid FROM attachments a JOIN messages m ON m.id = a.message_id WHERE a.id = ?1",
+                params![id],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?;
+        Ok(uid.flatten())
+    }
+
+    /// The newest cached messages of a folder with the flags held for them locally.
+    pub fn recent_uid_flags(
+        &self,
+        folder_id: i64,
+        limit: i64,
+    ) -> Result<Vec<UidFlags>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, uid, is_read, is_starred FROM messages
+             WHERE folder_id = ?1 AND uid IS NOT NULL
+             ORDER BY date DESC, id DESC LIMIT ?2",
+        )?;
+        let out = stmt
+            .query_map(params![folder_id, limit], |row| {
+                Ok(UidFlags {
+                    message_id: row.get(0)?,
+                    uid: row.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    is_read: row.get::<_, i64>(2)? != 0,
+                    is_starred: row.get::<_, i64>(3)? != 0,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(out)
+    }
+
+    /// Record flags the server reports, without pushing anything back at it.
+    pub fn set_flags_from_server(
+        &self,
+        message_id: i64,
+        read: bool,
+        starred: bool,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE messages SET is_read = ?1, is_starred = ?2 WHERE id = ?3",
+            params![read as i64, starred as i64, message_id],
+        )?;
+        Ok(())
+    }
+
+    /// Thread for a subject inside an account, created on first sight.
+    pub fn assign_thread(
+        &self,
+        account_id: i64,
+        subject: &str,
+        date: i64,
+    ) -> Result<i64, StoreError> {
+        let normalized = normalize_subject(subject);
+        let existing: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM threads WHERE account_id = ?1 AND subject_norm = ?2",
+                params![account_id, normalized],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let id = match existing {
+            Some(id) => {
+                self.conn.execute(
+                    "UPDATE threads SET last_date = MAX(last_date, ?1) WHERE id = ?2",
+                    params![date, id],
+                )?;
+                id
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO threads (account_id, subject_norm, last_date) VALUES (?1, ?2, ?3)",
+                    params![account_id, normalized, date],
+                )?;
+                self.conn.last_insert_rowid()
+            }
+        };
+        Ok(id)
+    }
+
+    /// Every cached message of a conversation, newest first.
+    pub fn thread_messages(
+        &self,
+        thread_id: i64,
+        limit: i64,
+    ) -> Result<Vec<MessageSummary>, StoreError> {
+        let sql = format!(
+            "{SUMMARY_SELECT} WHERE m.thread_id = ?1 ORDER BY m.date ASC, m.id ASC LIMIT ?2"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let out = stmt
+            .query_map(params![thread_id, limit], row_to_summary)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(out)
+    }
+
     /// Existing message id for an IMAP UID inside a folder, if it is already cached.
     pub fn message_uid(&self, folder_id: i64, uid: i64) -> Result<Option<i64>, StoreError> {
         let id = self
@@ -601,6 +881,50 @@ impl Store {
             )
             .optional()?;
         Ok(name)
+    }
+
+    /// Sync cursor for a folder: `(uidvalidity, uidnext)` as last written by a sync pass.
+    pub fn folder_state(&self, folder_id: i64) -> Result<(i64, i64), StoreError> {
+        let state = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(uidvalidity, 0), COALESCE(uidnext, 0) FROM folders WHERE id = ?1",
+                params![folder_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()?
+            .unwrap_or((0, 0));
+        Ok(state)
+    }
+
+    /// Drop every cached message in a folder (used when UIDVALIDITY changes underneath us).
+    pub fn clear_folder_messages(&self, folder_id: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM messages WHERE folder_id = ?1",
+            params![folder_id],
+        )?;
+        Ok(())
+    }
+
+    /// The folder of an account that plays a given role, if the account has one.
+    pub fn folder_by_role(
+        &self,
+        account_id: i64,
+        role: &FolderRole,
+    ) -> Result<Option<Folder>, StoreError> {
+        Ok(self
+            .folders(account_id)?
+            .into_iter()
+            .find(|folder| folder.role == *role))
+    }
+
+    /// Timestamp of the last completed sync pass for a folder.
+    pub fn set_folder_last_sync(&self, folder_id: i64, at: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE folders SET last_sync = ?1 WHERE id = ?2",
+            params![at, folder_id],
+        )?;
+        Ok(())
     }
 
     /// Remember the sync state of a folder after a successful SELECT.
@@ -970,6 +1294,25 @@ fn row_to_note(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
         pinned: row.get::<_, i64>(3)? != 0,
         updated_at: row.get(4)?,
     })
+}
+
+/// Thread key for a subject: reply and forward prefixes stripped, case folded.
+fn normalize_subject(subject: &str) -> String {
+    let mut rest = subject.trim();
+    loop {
+        let lower = rest.to_lowercase();
+        let prefix = ["re:", "fwd:", "fw:", "aw:", "sv:", "antw:"]
+            .iter()
+            .find(|prefix| lower.starts_with(**prefix));
+        match prefix {
+            Some(prefix) => rest = rest[prefix.len()..].trim_start(),
+            None => break,
+        }
+    }
+    rest.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 /// Wrap each term in quotes so raw FTS operators from user input cannot break the query.

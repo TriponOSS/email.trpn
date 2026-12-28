@@ -1,10 +1,12 @@
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use trpn_core::{
-    provider_by_id, provider_presets, Account, AppInfo, CalendarEvent, CalendarInfo, DraftInput,
-    Folder, FolderRole, MessageBody, MessageSummary, Note, NoteInput, ProviderPreset,
+    provider_by_id, provider_presets, Account, AppInfo, CalendarEvent, CalendarInfo, Contact,
+    ContactInput, DraftInput, Folder, FolderRole, MessageBody, MessageSummary, Note, NoteInput,
+    ProviderPreset, Rule, RuleInput, Signature, SignatureInput,
 };
 use trpn_store::Store;
 
@@ -13,6 +15,13 @@ const KEYRING_SERVICE: &str = "mail.trpn.desktop";
 const SYNC_EVENT: &str = "trpn://sync";
 const SEND_EVENT: &str = "trpn://send";
 const CHECK_EVENT: &str = "trpn://check";
+const ATTACHMENT_EVENT: &str = "trpn://attachment";
+const OUTBOX_EVENT: &str = "trpn://outbox";
+
+/// How often the background worker looks for queued mail and due sync passes.
+const WORKER_TICK_SECONDS: u64 = 45;
+/// Queued messages one flush pass attempts.
+const OUTBOX_BATCH: i64 = 5;
 
 struct AppState {
     store: Arc<Mutex<Store>>,
@@ -60,8 +69,56 @@ struct CheckEvent {
     error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentEvent {
+    id: i64,
+    path: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentInput {
+    id: i64,
+    /// Folder to write into; the app data directory is used when omitted.
+    directory: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OutboxEvent {
+    id: i64,
+    error: Option<String>,
+    pending: i64,
+}
+
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+fn now_ts() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Wait between delivery attempts: 1 minute doubling to an hour.
+fn outbox_backoff(attempts: i64) -> i64 {
+    60 * (1 << attempts.clamp(0, 6))
+}
+
+fn role_label(role: &FolderRole) -> &'static str {
+    match role {
+        FolderRole::Inbox => "Inbox",
+        FolderRole::Sent => "Sent",
+        FolderRole::Drafts => "Drafts",
+        FolderRole::Archive => "Archive",
+        FolderRole::Trash => "Trash",
+        FolderRole::Spam => "Spam",
+        FolderRole::Custom => "Other",
+    }
 }
 
 fn keyring_entry(account_id: i64) -> Result<keyring::Entry, String> {
@@ -263,37 +320,27 @@ fn search_messages(
     store.search_messages(&query, &sort).map_err(err)
 }
 
+/// Account, server mailbox and UID needed to change a message on its server.
+fn server_target(state: &AppState, message_id: i64) -> Option<(Account, String, u32)> {
+    let store = state.store.lock().ok()?;
+    server_target_locked(&store, message_id)
+}
+
+fn server_target_locked(store: &Store, message_id: i64) -> Option<(Account, String, u32)> {
+    let summary = store.message_summary(message_id).ok()??;
+    let account = store.account(summary.account_id).ok()??;
+    account.imap_host.as_ref()?;
+    let mailbox = store.folder_imap_name(summary.folder_id).ok()??;
+    let uid = store.message_uid_value(message_id).ok()??;
+    if uid <= 0 {
+        return None;
+    }
+    Some((account, mailbox, uid as u32))
+}
+
 /// Best-effort push of a flag change to the server that owns the message.
 fn push_flags(state: &AppState, message_id: i64, seen: bool, flagged: bool) {
-    let target = {
-        let Ok(store) = state.store.lock() else {
-            return;
-        };
-        let resolved = (|| -> Result<Option<(Account, String, u32)>, String> {
-            let Some(summary) = store.message_summary(message_id).map_err(err)? else {
-                return Ok(None);
-            };
-            let Some(account) = store.account(summary.account_id).map_err(err)? else {
-                return Ok(None);
-            };
-            if account.imap_host.is_none() {
-                return Ok(None);
-            }
-            let Some(mailbox) = store.folder_imap_name(summary.folder_id).map_err(err)? else {
-                return Ok(None);
-            };
-            let Some(uid) = store.message_uid_value(message_id).map_err(err)? else {
-                return Ok(None);
-            };
-            if uid <= 0 {
-                return Ok(None);
-            }
-            Ok(Some((account, mailbox, uid as u32)))
-        })();
-        resolved.unwrap_or_default()
-    };
-
-    let Some((account, mailbox, uid)) = target else {
+    let Some((account, mailbox, uid)) = server_target(state, message_id) else {
         return;
     };
     std::thread::spawn(move || {
@@ -302,6 +349,100 @@ fn push_flags(state: &AppState, message_id: i64, seen: bool, flagged: bool) {
         };
         let _ = trpn_transport::set_flags(&account, &password, &mailbox, uid, seen, flagged);
     });
+}
+
+/// Best-effort push of a deletion to the server that owns the message.
+fn push_delete(state: &AppState, message_id: i64) {
+    let Some((account, mailbox, uid)) = server_target(state, message_id) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let Ok(Some(password)) = stored_password(account.id) else {
+            return;
+        };
+        let _ = trpn_transport::delete_message(&account, &password, &mailbox, uid);
+    });
+}
+
+/// Best-effort push of a move to the server that owns the message.
+fn push_move_from(origin: (Account, String, u32), target_mailbox: String) {
+    let (account, source, uid) = origin;
+    std::thread::spawn(move || {
+        let Ok(Some(password)) = stored_password(account.id) else {
+            return;
+        };
+        let _ = trpn_transport::move_message(&account, &password, &source, uid, &target_mailbox);
+    });
+}
+
+/// Server mailbox behind an account's Sent folder, when the account has one.
+fn sent_mailbox(store: &Store, account_id: i64) -> Result<Option<String>, String> {
+    let Some(folder) = store
+        .folder_by_role(account_id, &FolderRole::Sent)
+        .map_err(err)?
+    else {
+        return Ok(None);
+    };
+    store.folder_imap_name(folder.id).map_err(err)
+}
+
+/// Send one message, keep the local Sent copy, and mirror it into the server's Sent mailbox.
+///
+/// A failed send is queued instead of lost; the background worker retries with backoff.
+fn deliver_message(
+    store: &Arc<Mutex<Store>>,
+    account: &Account,
+    draft_id: Option<i64>,
+    to: &[String],
+    cc: &[String],
+    subject: &str,
+    body: &str,
+) -> Result<(), String> {
+    let password = stored_password(account.id)?
+        .ok_or_else(|| format!("no password stored for {}", account.email))?;
+    let outgoing = trpn_transport::OutgoingMessage {
+        from_name: &account.display_name,
+        to,
+        cc,
+        subject,
+        body,
+    };
+    let built = trpn_transport::build_message(account, &outgoing).map_err(err)?;
+
+    if let Err(error) = trpn_transport::send_message(account, &password, &built) {
+        let raw = trpn_transport::message_bytes(&built);
+        let retry_at = now_ts() + outbox_backoff(0);
+        let store = store.lock().map_err(err)?;
+        store.queue_outbox(account.id, &raw, retry_at).map_err(err)?;
+        return Err(format!("{error}; queued for another attempt"));
+    }
+
+    {
+        let store = store.lock().map_err(err)?;
+        let copy = store
+            .save_draft(&DraftInput {
+                id: draft_id,
+                account_id: account.id,
+                to: to.to_vec(),
+                cc: cc.to_vec(),
+                subject: subject.to_string(),
+                body: body.to_string(),
+            })
+            .map_err(err)?;
+        store.move_message(copy.id, &FolderRole::Sent).map_err(err)?;
+    }
+
+    if account.imap_host.is_some() {
+        let mailbox = {
+            let store = store.lock().map_err(err)?;
+            sent_mailbox(&store, account.id)?
+        };
+        if let Some(mailbox) = mailbox {
+            let raw = trpn_transport::message_bytes(&built);
+            let _ = trpn_transport::append_message(account, &password, &mailbox, &raw, true);
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -342,15 +483,41 @@ fn save_draft(input: DraftInput, state: State<'_, AppState>) -> Result<MessageSu
 
 #[tauri::command]
 fn delete_message(id: i64, state: State<'_, AppState>) -> Result<(), String> {
-    let store = state.store.lock().map_err(err)?;
-    store.delete_message(id).map_err(err)
+    {
+        let store = state.store.lock().map_err(err)?;
+        store.delete_message(id).map_err(err)?;
+    }
+    push_delete(&state, id);
+    Ok(())
 }
 
 #[tauri::command]
 fn move_message(id: i64, role: String, state: State<'_, AppState>) -> Result<(), String> {
     let role = FolderRole::from_db(&role);
-    let store = state.store.lock().map_err(err)?;
-    store.move_message(id, &role).map_err(err)
+    let (origin, target_mailbox) = {
+        let store = state.store.lock().map_err(err)?;
+        let summary = store
+            .message_summary(id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown message {id}"))?;
+        let folder = match store.folder_by_role(summary.account_id, &role).map_err(err)? {
+            Some(folder) => folder,
+            None => store
+                .add_folder(summary.account_id, role_label(&role), &role)
+                .map_err(err)?,
+        };
+        let target_mailbox = store.folder_imap_name(folder.id).map_err(err)?;
+        // Resolve the server location before the local row moves out from under us.
+        let origin = server_target_locked(&store, id);
+        store.move_message(id, &role).map_err(err)?;
+        (origin, target_mailbox)
+    };
+    if let (Some(origin), Some(target_mailbox)) = (origin, target_mailbox) {
+        if origin.1 != target_mailbox {
+            push_move_from(origin, target_mailbox);
+        }
+    }
+    Ok(())
 }
 
 /// Fetch mail for one account (or every account when `account_id` is `None`) on a worker thread.
@@ -360,6 +527,14 @@ fn start_sync(
     account_id: Option<i64>,
     app: AppHandle,
     state: State<'_, AppState>,
+) -> Result<Vec<i64>, String> {
+    start_sync_for(state.inner(), &app, account_id)
+}
+
+fn start_sync_for(
+    state: &AppState,
+    app: &AppHandle,
+    account_id: Option<i64>,
 ) -> Result<Vec<i64>, String> {
     let accounts = {
         let store = state.store.lock().map_err(err)?;
@@ -414,35 +589,15 @@ fn start_send(input: SendInput, app: AppHandle, state: State<'_, AppState>) -> R
     let store = Arc::clone(&state.store);
 
     std::thread::spawn(move || {
-        let outcome = (|| -> Result<(), String> {
-            let password = stored_password(account.id)?
-                .ok_or_else(|| format!("no password stored for {}", account.email))?;
-            let outgoing = trpn_transport::OutgoingMessage {
-                from_name: &account.display_name,
-                to: &input.to,
-                cc: &input.cc,
-                subject: &input.subject,
-                body: &input.body,
-            };
-            trpn_transport::send_message(&account, &password, &outgoing).map_err(err)?;
-
-            let store = store.lock().map_err(err)?;
-            let copy = store
-                .save_draft(&DraftInput {
-                    id: input.draft_id,
-                    account_id: account.id,
-                    to: input.to.clone(),
-                    cc: input.cc.clone(),
-                    subject: input.subject.clone(),
-                    body: input.body.clone(),
-                })
-                .map_err(err)?;
-            store
-                .move_message(copy.id, &FolderRole::Sent)
-                .map_err(err)?;
-            Ok(())
-        })();
-
+        let outcome = deliver_message(
+            &store,
+            &account,
+            input.draft_id,
+            &input.to,
+            &input.cc,
+            &input.subject,
+            &input.body,
+        );
         let payload = SendEvent {
             draft_id: input.draft_id,
             error: outcome.err(),
@@ -510,6 +665,329 @@ fn list_events(state: State<'_, AppState>) -> Result<Vec<CalendarEvent>, String>
     store.events().map_err(err)
 }
 
+#[tauri::command]
+fn thread_messages(
+    thread_id: i64,
+    state: State<'_, AppState>,
+) -> Result<Vec<MessageSummary>, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.thread_messages(thread_id, 200).map_err(err)
+}
+
+// ---- rules ----
+
+#[tauri::command]
+fn list_rules(state: State<'_, AppState>) -> Result<Vec<Rule>, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.rules().map_err(err)
+}
+
+#[tauri::command]
+fn save_rule(rule: RuleInput, state: State<'_, AppState>) -> Result<Rule, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.save_rule(&rule).map_err(err)
+}
+
+#[tauri::command]
+fn delete_rule(id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    let store = state.store.lock().map_err(err)?;
+    store.delete_rule(id).map_err(err)
+}
+
+/// Run every enabled rule over the cached mailbox; returns how many messages matched.
+#[tauri::command]
+fn run_rules(state: State<'_, AppState>) -> Result<usize, String> {
+    let store = state.store.lock().map_err(err)?;
+    let mut matched = 0;
+    for id in store.all_message_ids().map_err(err)? {
+        if store.apply_rules(id).map_err(err)? {
+            matched += 1;
+        }
+    }
+    Ok(matched)
+}
+
+// ---- contacts & signatures ----
+
+#[tauri::command]
+fn list_contacts(state: State<'_, AppState>) -> Result<Vec<Contact>, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.contacts().map_err(err)
+}
+
+#[tauri::command]
+fn search_contacts(query: String, state: State<'_, AppState>) -> Result<Vec<Contact>, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.search_contacts(&query).map_err(err)
+}
+
+#[tauri::command]
+fn save_contact(contact: ContactInput, state: State<'_, AppState>) -> Result<Contact, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.save_contact(&contact).map_err(err)
+}
+
+#[tauri::command]
+fn delete_contact(id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    let store = state.store.lock().map_err(err)?;
+    store.delete_contact(id).map_err(err)
+}
+
+/// Addresses for the composer's autocomplete: saved contacts plus frequent correspondents.
+#[tauri::command]
+fn address_book(state: State<'_, AppState>) -> Result<Vec<Contact>, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.address_book(300).map_err(err)
+}
+
+#[tauri::command]
+fn list_signatures(state: State<'_, AppState>) -> Result<Vec<Signature>, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.signatures().map_err(err)
+}
+
+#[tauri::command]
+fn save_signature(
+    signature: SignatureInput,
+    state: State<'_, AppState>,
+) -> Result<Signature, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.save_signature(&signature).map_err(err)
+}
+
+#[tauri::command]
+fn delete_signature(id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    let store = state.store.lock().map_err(err)?;
+    store.delete_signature(id).map_err(err)
+}
+
+// ---- settings & outbox ----
+
+#[tauri::command]
+fn get_setting(key: String, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.setting(&key).map_err(err)
+}
+
+#[tauri::command]
+fn set_setting(key: String, value: String, state: State<'_, AppState>) -> Result<(), String> {
+    let store = state.store.lock().map_err(err)?;
+    store.set_setting(&key, &value).map_err(err)
+}
+
+#[tauri::command]
+fn pending_outbox(state: State<'_, AppState>) -> Result<i64, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.pending_outbox().map_err(err)
+}
+
+/// Attempt every queued message whose backoff has elapsed, right now.
+#[tauri::command]
+fn flush_outbox_now(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    flush_outbox(state.inner(), &app);
+    Ok(())
+}
+
+/// Download one attachment and write it to disk; the path arrives as `trpn://attachment`.
+#[tauri::command]
+fn save_attachment(
+    input: AttachmentInput,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let directory = match input.directory {
+        Some(directory) => std::path::PathBuf::from(directory),
+        None => app.path().app_data_dir().map_err(err)?.join("attachments"),
+    };
+    let job = {
+        let store = state.store.lock().map_err(err)?;
+        let meta = store
+            .attachment_meta(input.id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown attachment {}", input.id))?;
+        let owner = store
+            .attachment_owner(input.id)
+            .map_err(err)?
+            .ok_or_else(|| format!("attachment {} has no message", input.id))?;
+        let summary = store
+            .message_summary(owner)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown message {owner}"))?;
+        let account = store
+            .account(summary.account_id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown account {}", summary.account_id))?;
+        let mailbox = store.folder_imap_name(summary.folder_id).map_err(err)?;
+        let uid = store.message_uid_value(owner).map_err(err)?;
+        (input.id, meta, account, mailbox, uid)
+    };
+    let store = Arc::clone(&state.store);
+
+    std::thread::spawn(move || {
+        let (id, meta, account, mailbox, uid) = job;
+        let outcome = (|| -> Result<String, String> {
+            if let Some(existing) = {
+                let store = store.lock().map_err(err)?;
+                store.attachment_blob(id).map_err(err)?
+            } {
+                return Ok(existing);
+            }
+            let mailbox = mailbox.ok_or_else(|| "this message has no server folder".to_string())?;
+            let uid = uid.ok_or_else(|| "this message has no server UID".to_string())?;
+            let password = stored_password(account.id)?
+                .ok_or_else(|| format!("no password stored for {}", account.email))?;
+            let raw = trpn_transport::fetch_raw(&account, &password, &mailbox, uid as u32)
+                .map_err(err)?;
+            let (_, bytes) = trpn_transport::extract_attachment(&raw, &meta.filename)
+                .ok_or_else(|| format!("{} is no longer attached to this message", meta.filename))?;
+            let path = attachment_path(&directory, &meta.filename)?;
+            std::fs::write(&path, &bytes).map_err(err)?;
+            {
+                let store = store.lock().map_err(err)?;
+                store
+                    .set_attachment_blob(id, &path.to_string_lossy())
+                    .map_err(err)?;
+            }
+            Ok(path.to_string_lossy().to_string())
+        })();
+        let payload = match outcome {
+            Ok(path) => AttachmentEvent {
+                id,
+                path: Some(path),
+                error: None,
+            },
+            Err(error) => AttachmentEvent {
+                id,
+                path: None,
+                error: Some(error),
+            },
+        };
+        let _ = app.emit(ATTACHMENT_EVENT, payload);
+    });
+    Ok(())
+}
+
+/// Target file for a downloaded attachment; the filename never escapes the folder.
+fn attachment_path(
+    directory: &std::path::Path,
+    filename: &str,
+) -> Result<std::path::PathBuf, String> {
+    let leaf = filename
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("attachment")
+        .trim();
+    let leaf = if leaf.is_empty() || leaf == "." || leaf == ".." {
+        "attachment"
+    } else {
+        leaf
+    };
+    std::fs::create_dir_all(directory).map_err(err)?;
+    Ok(directory.join(leaf))
+}
+
+/// Outbox retries and scheduled syncs, off the UI thread.
+fn spawn_background_worker(app: AppHandle, store: Arc<Mutex<Store>>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(WORKER_TICK_SECONDS));
+        let state = AppState {
+            store: Arc::clone(&store),
+        };
+        flush_outbox(&state, &app);
+        scheduled_sync(&state, &app);
+    });
+}
+
+/// Deliver queued messages whose backoff has elapsed.
+fn flush_outbox(state: &AppState, app: &AppHandle) {
+    let due = {
+        let Ok(store) = state.store.lock() else {
+            return;
+        };
+        store.due_outbox(now_ts(), OUTBOX_BATCH).unwrap_or_default()
+    };
+    for item in due {
+        let outcome = (|| -> Result<(), String> {
+            let account = {
+                let store = state.store.lock().map_err(err)?;
+                store
+                    .account(item.account_id)
+                    .map_err(err)?
+                    .ok_or_else(|| format!("unknown account {}", item.account_id))?
+            };
+            let password = stored_password(account.id)?
+                .ok_or_else(|| format!("no password stored for {}", account.email))?;
+            trpn_transport::send_raw_message(&account, &password, &item.raw_mime).map_err(err)?;
+            if account.imap_host.is_some() {
+                let mailbox = {
+                    let store = state.store.lock().map_err(err)?;
+                    sent_mailbox(&store, account.id)?
+                };
+                if let Some(mailbox) = mailbox {
+                    let _ = trpn_transport::append_message(
+                        &account,
+                        &password,
+                        &mailbox,
+                        &item.raw_mime,
+                        true,
+                    );
+                }
+            }
+            Ok(())
+        })();
+
+        let pending = {
+            let Ok(store) = state.store.lock() else {
+                return;
+            };
+            match &outcome {
+                Ok(()) => {
+                    let _ = store.record_outbox_attempt(item.id, None, 0);
+                }
+                Err(error) => {
+                    let retry_at = now_ts() + outbox_backoff(item.attempts + 1);
+                    let _ = store.record_outbox_attempt(item.id, Some(error), retry_at);
+                }
+            }
+            store.pending_outbox().unwrap_or(0)
+        };
+        let _ = app.emit(
+            OUTBOX_EVENT,
+            OutboxEvent {
+                id: item.id,
+                error: outcome.err(),
+                pending,
+            },
+        );
+    }
+}
+
+/// Start a sync pass once the configured interval has elapsed since the last one.
+fn scheduled_sync(state: &AppState, app: &AppHandle) {
+    let now = now_ts();
+    let interval_minutes = read_setting(state, SETTING_SYNC_INTERVAL)
+        .and_then(|raw| raw.parse::<i64>().ok())
+        .unwrap_or(SETTING_SYNC_INTERVAL_DEFAULT_MINUTES);
+    if interval_minutes <= 0 {
+        return;
+    }
+    let last_run = read_setting(state, SETTING_LAST_SYNC)
+        .and_then(|raw| raw.parse::<i64>().ok())
+        .unwrap_or(0);
+    if now - last_run < interval_minutes * 60 {
+        return;
+    }
+    if let Ok(store) = state.store.lock() {
+        let _ = store.set_setting(SETTING_LAST_SYNC, &now.to_string());
+    }
+    let _ = start_sync_for(state, app, None);
+}
+
+fn read_setting(state: &AppState, key: &str) -> Option<String> {
+    let store = state.store.lock().ok()?;
+    store.setting(key).ok().flatten()
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -517,9 +995,11 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             let store = Store::open(dir.join("trpn.db"))
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
+            let store = Arc::new(Mutex::new(store));
             app.manage(AppState {
-                store: Arc::new(Mutex::new(store)),
+                store: Arc::clone(&store),
             });
+            spawn_background_worker(app.handle().clone(), store);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -549,7 +1029,25 @@ pub fn run() {
             save_note,
             delete_note,
             list_calendars,
-            list_events
+            list_events,
+            thread_messages,
+            list_rules,
+            save_rule,
+            delete_rule,
+            run_rules,
+            list_contacts,
+            search_contacts,
+            save_contact,
+            delete_contact,
+            address_book,
+            list_signatures,
+            save_signature,
+            delete_signature,
+            get_setting,
+            set_setting,
+            pending_outbox,
+            flush_outbox_now,
+            save_attachment
         ])
         .run(tauri::generate_context!())
         .expect("error while running trpn.mail");

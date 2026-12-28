@@ -52,15 +52,21 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run build
-      - name: Generate lockfile when missing
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('Cargo.lock') == ''
+      - name: Resolve dependencies
+        run: cargo fetch --locked || cargo fetch
+      - name: Commit the lockfile when it was stale
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
-          cargo generate-lockfile
+          if git diff --quiet -- Cargo.lock; then
+            echo "Cargo.lock is current"
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Cargo.lock
-          git commit -m "chore: generate Cargo.lock"
-          git push
+          git commit -m "chore: refresh Cargo.lock"
+          git pull --rebase || true
+          git push || echo "::warning::lockfile commit could not be pushed"
       - name: Format
         run: |
           cargo fmt --all
