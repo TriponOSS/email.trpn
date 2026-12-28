@@ -9,7 +9,7 @@
   import Button from './components/ui/Button.svelte';
   import Badge from './components/ui/Badge.svelte';
   import Input from './components/ui/Input.svelte';
-  import Card from './components/ui/Card.svelte';
+  import ProviderLogo, { hasProviderLogo } from './ProviderLogo.svelte';
 
   interface Props {
     accounts: Account[];
@@ -140,7 +140,7 @@
   {/if}
 
   {#if category === 'appearance'}
-    <Card class="p-4">
+    <section class="pt-1">
       <h2 class="font-display text-base font-semibold tracking-tight">Appearance</h2>
       <p class="mt-1 text-xs text-muted-foreground">
         Dark is the default; the choice is remembered on this device.
@@ -160,9 +160,9 @@
       <p class="mt-3 text-xs text-muted-foreground">
         Type: Sora for text, Heming for titles and the wordmark.
       </p>
-    </Card>
+    </section>
   {:else if category === 'accounts'}
-    <Card class="p-4">
+    <section class="pt-1">
       <div class="flex items-start gap-3">
         <div class="min-w-0">
           <h2 class="font-display text-base font-semibold tracking-tight">Accounts</h2>
@@ -183,21 +183,27 @@
         </p>
       {/if}
 
-      <div class="mt-3 space-y-2">
+      <div class="mt-3 divide-y divide-border/50">
         {#if accounts.length === 0}
-          <p class="rounded-lg px-3 py-6 text-center text-xs text-muted-foreground">
+          <p class="py-6 text-center text-xs text-muted-foreground">
             No accounts yet. Add Google, Microsoft, Proton, or any IMAP/SMTP provider.
           </p>
         {:else}
           {#each accounts as account (account.id)}
-            <div class="rounded-lg p-3">
+            <div class="py-3">
               <div class="flex items-center gap-3">
-              <span
-                class="flex size-9 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
-                style:background={avatarTint(account.email)}
-              >
-                {initials(account.displayName, account.email)}
-              </span>
+              {#if hasProviderLogo(account.provider)}
+                <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/40">
+                  <ProviderLogo id={account.provider} label={providerLabel(account.provider)} size={18} />
+                </span>
+              {:else}
+                <span
+                  class="flex size-9 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
+                  style:background={avatarTint(account.email)}
+                >
+                  {initials(account.displayName, account.email)}
+                </span>
+              {/if}
               <div class="min-w-0 flex-1">
                 <p class="truncate text-[13px] font-medium">{account.displayName || account.email}</p>
                 <p class="truncate text-[11px] text-muted-foreground">{account.email}</p>
@@ -291,9 +297,11 @@
           {/each}
         {/if}
       </div>
-    </Card>
+    </section>
 
-    <Card class="p-4">
+    <div class="my-6 h-px bg-border/60" aria-hidden="true"></div>
+
+    <section class="pt-1">
       <h2 class="font-display text-base font-semibold tracking-tight">Provider catalogue</h2>
       <p class="mt-1 text-xs text-muted-foreground">
         {providers.length} presets, plus any standard IMAP/SMTP server.
@@ -301,12 +309,8 @@
       <div class="mt-2 divide-y divide-border/50">
         {#each providers as preset (preset.id)}
           <div class="flex items-center gap-3 py-2.5">
-            <span
-              class="font-display flex size-8 shrink-0 items-center justify-center rounded-lg text-[13px] font-semibold text-white"
-              style:background={avatarTint(preset.id)}
-              aria-hidden="true"
-            >
-              {preset.label.trim().charAt(0).toUpperCase()}
+            <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/40">
+              <ProviderLogo id={preset.id} label={preset.label} size={18} />
             </span>
             <span class="min-w-0 flex-1 truncate text-[13px] font-medium">{preset.label}</span>
             {#if preset.experimental}
@@ -315,16 +319,17 @@
           </div>
         {/each}
       </div>
-    </Card>
+    </section>
   {:else}
-    <Card class="p-4">
+    <section class="pt-1">
       <h2 class="font-display text-base font-semibold tracking-tight">About</h2>
       <p class="mt-1 text-[13px] font-medium">{info.name} v{info.version}</p>
       <ul class="mt-2 space-y-1 text-xs text-muted-foreground">
         <li>Fast native shell: Tauri 2 with a Rust core and SQLite storage on this device.</li>
         <li>No telemetry, no cloud sync. Google, Microsoft, Proton, and IMAP accounts are the only network peers.</li>
         <li>Shortcuts: Ctrl+1 mail, Ctrl+2 calendar, Ctrl+3 notes, Ctrl+4 settings.</li>
+        <li>Brand marks come from simple-icons and each vendor's own favicon.</li>
       </ul>
-    </Card>
+    </section>
   {/if}
 </div>
