@@ -142,6 +142,19 @@ pub struct MessageBody {
     pub attachments: Vec<AttachmentMeta>,
 }
 
+/// Payload for creating or updating a draft in the account's Drafts folder.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftInput {
+    /// Existing message id when editing, `None` for a new draft.
+    pub id: Option<i64>,
+    pub account_id: i64,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub subject: String,
+    pub body: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Note {

@@ -4,6 +4,7 @@ import type {
   AppInfo,
   CalendarEvent,
   CalendarInfo,
+  DraftInput,
   Folder,
   FolderRole,
   MessageBody,
@@ -38,6 +39,9 @@ export interface Backend {
     sort: MailSort
   ): Promise<MessageSummary[]>;
   getMessage(id: number): Promise<MessageBody | null>;
+  /** Create or update a draft in the account's Drafts folder. */
+  saveDraft(input: DraftInput): Promise<MessageSummary>;
+  deleteMessage(id: number): Promise<void>;
   searchMessages(query: string, sort: MailSort): Promise<MessageSummary[]>;
   setRead(id: number, read: boolean): Promise<void>;
   setStarred(id: number, starred: boolean): Promise<void>;
@@ -65,6 +69,8 @@ const tauriBackend: Backend = {
   unifiedMessages: (accountId, roles, sort) =>
     invoke<MessageSummary[]>('unified_messages', { accountId, roles, sort }),
   getMessage: (id) => invoke<MessageBody | null>('get_message', { id }),
+  saveDraft: (input) => invoke<MessageSummary>('save_draft', { input }),
+  deleteMessage: (id) => invoke<void>('delete_message', { id }),
   searchMessages: (query, sort) => invoke<MessageSummary[]>('search_messages', { query, sort }),
   setRead: (id, read) => invoke<void>('set_read', { id, read }),
   setStarred: (id, starred) => invoke<void>('set_starred', { id, starred }),

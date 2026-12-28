@@ -2,8 +2,8 @@ use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use trpn_core::{
-    Account, AccountKind, AttachmentMeta, CalendarEvent, CalendarInfo, Folder, FolderRole,
-    MessageBody, MessageSummary, Note, NoteInput,
+    Account, AccountKind, AttachmentMeta, CalendarEvent, CalendarInfo, DraftInput, Folder,
+    FolderRole, MessageBody, MessageSummary, Note, NoteInput,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -590,6 +590,110 @@ impl Store {
         })
     }
 
+    pub fn account(&self, id: i64) -> Result<Option<Account>, StoreError> {
+        Ok(self.accounts()?.into_iter().find(|account| account.id == id))
+    }
+
+    /// Create or update a draft message in the account's Drafts folder.
+    pub fn save_draft(&self, input: &DraftInput) -> Result<MessageSummary, StoreError> {
+        let drafts = self.ensure_folder(input.account_id, "Drafts", &FolderRole::Drafts)?;
+        let owner = self.account(input.account_id)?;
+        let from_name = owner
+            .as_ref()
+            .map(|account| account.display_name.clone())
+            .filter(|name| !name.is_empty());
+        let from_email = owner.as_ref().map(|account| account.email.clone());
+        let now = now_ts();
+        let snippet: String = input
+            .body
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let snippet = snippet.chars().take(160).collect::<String>();
+        let to_json = serde_json::to_string(&input.to)?;
+        let cc_json = serde_json::to_string(&input.cc)?;
+
+        let id = match input.id {
+            Some(id) => {
+                self.conn.execute(
+                    "UPDATE messages SET folder_id = ?1, to_addrs = ?2, cc_addrs = ?3, subject = ?4,
+                            snippet = ?5, body_text = ?6, date = ?7, is_read = 1,
+                            from_name = ?9, from_email = ?10
+                     WHERE id = ?8",
+                    params![
+                        drafts.id,
+                        to_json,
+                        cc_json,
+                        input.subject,
+                        snippet,
+                        input.body,
+                        now,
+                        id,
+                        from_name,
+                        from_email
+                    ],
+                )?;
+                id
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO messages (account_id, folder_id, from_name, from_email, to_addrs,
+                            cc_addrs, subject, snippet, body_text, date, is_read, is_starred,
+                            has_attachments)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, 0, 0)",
+                    params![
+                        input.account_id,
+                        drafts.id,
+                        from_name,
+                        from_email,
+                        to_json,
+                        cc_json,
+                        input.subject,
+                        snippet,
+                        input.body,
+                        now
+                    ],
+                )?;
+                self.conn.last_insert_rowid()
+            }
+        };
+        self.message_summary(id)?
+            .ok_or_else(|| StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
+    }
+
+    pub fn message_summary(&self, id: i64) -> Result<Option<MessageSummary>, StoreError> {
+        let sql = format!("{SUMMARY_SELECT} WHERE m.id = ?1");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let row = stmt
+            .query_map(params![id], row_to_summary)?
+            .next()
+            .transpose()?;
+        Ok(row)
+    }
+
+    pub fn delete_message(&self, id: i64) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM messages WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Find a folder by role, creating it when the account does not have one yet.
+    pub fn ensure_folder(
+        &self,
+        account_id: i64,
+        name: &str,
+        role: &FolderRole,
+    ) -> Result<Folder, StoreError> {
+        if let Some(existing) = self
+            .folders(account_id)?
+            .into_iter()
+            .find(|folder| folder.role == *role)
+        {
+            return Ok(existing);
+        }
+        self.add_folder(account_id, name, role)
+    }
+
     pub fn delete_account(&self, id: i64) -> Result<(), StoreError> {
         self.conn
             .execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
@@ -970,6 +1074,53 @@ mod tests {
 
         store.delete_note(note.id).unwrap();
         assert!(store.notes().unwrap().is_empty());
+    }
+
+    #[test]
+    fn drafts_roundtrip_through_the_drafts_folder() {
+        let store = Store::open_in_memory().unwrap();
+        let account = store
+            .add_account("mara@example.com", "Mara", "custom", &AccountKind::Imap, None)
+            .unwrap();
+
+        let created = store
+            .save_draft(&DraftInput {
+                id: None,
+                account_id: account.id,
+                to: vec!["aria@example.com".to_string()],
+                cc: Vec::new(),
+                subject: "Weekend plan".to_string(),
+                body: "Book the train tickets first.".to_string(),
+            })
+            .unwrap();
+        assert_eq!(created.subject, "Weekend plan");
+        assert_eq!(created.folder_name, "Drafts");
+        assert_eq!(created.from_email.as_deref(), Some("mara@example.com"));
+        assert_eq!(created.snippet, "Book the train tickets first.");
+
+        let folders = store.folders(account.id).unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].role, FolderRole::Drafts);
+
+        let updated = store
+            .save_draft(&DraftInput {
+                id: Some(created.id),
+                account_id: account.id,
+                to: vec!["aria@example.com".to_string()],
+                cc: vec!["nadia@example.com".to_string()],
+                subject: "Weekend plan v2".to_string(),
+                body: "Book the tickets and the hotel.".to_string(),
+            })
+            .unwrap();
+        assert_eq!(updated.id, created.id);
+        assert_eq!(updated.subject, "Weekend plan v2");
+        assert_eq!(store.messages(folders[0].id, "date").unwrap().len(), 1);
+
+        let body = store.message(created.id).unwrap().unwrap();
+        assert_eq!(body.cc, vec!["nadia@example.com".to_string()]);
+
+        store.delete_message(created.id).unwrap();
+        assert!(store.messages(folders[0].id, "date").unwrap().is_empty());
     }
 
     #[test]

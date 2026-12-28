@@ -85,6 +85,16 @@ export interface MessageBody {
   attachments: AttachmentMeta[];
 }
 
+/// Payload for creating or updating a draft in the account's Drafts folder.
+export interface DraftInput {
+  id: number | null;
+  accountId: number;
+  to: string[];
+  cc: string[];
+  subject: string;
+  body: string;
+}
+
 export interface Note {
   id: number;
   title: string;

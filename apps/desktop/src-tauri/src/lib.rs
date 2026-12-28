@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use tauri::{Manager, State};
 use trpn_core::{
     provider_by_id, provider_presets, Account, AppInfo, CalendarEvent, CalendarInfo, Folder,
-    FolderRole, MessageBody, MessageSummary, Note, NoteInput, ProviderPreset,
+    DraftInput, FolderRole, MessageBody, MessageSummary, Note, NoteInput, ProviderPreset,
 };
 use trpn_store::Store;
 
@@ -130,6 +130,18 @@ fn set_starred(id: i64, starred: bool, state: State<'_, AppState>) -> Result<(),
 }
 
 #[tauri::command]
+fn save_draft(input: DraftInput, state: State<'_, AppState>) -> Result<MessageSummary, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.save_draft(&input).map_err(err)
+}
+
+#[tauri::command]
+fn delete_message(id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    let store = state.store.lock().map_err(err)?;
+    store.delete_message(id).map_err(err)
+}
+
+#[tauri::command]
 fn delete_account(id: i64, state: State<'_, AppState>) -> Result<(), String> {
     let store = state.store.lock().map_err(err)?;
     store.delete_account(id).map_err(err)
@@ -188,6 +200,8 @@ pub fn run() {
             unified_folders,
             unified_messages,
             get_message,
+            save_draft,
+            delete_message,
             search_messages,
             set_read,
             set_starred,

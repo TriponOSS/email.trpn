@@ -499,6 +499,7 @@ const events: CalendarEvent[] = [
 
 let nextAccountId = 100;
 let nextFolderId = 100;
+let nextMessageId = 1000;
 let nextNoteId = 100;
 
 function toSummary(m: MockMessage): MessageSummary {
@@ -683,6 +684,65 @@ export function createMockBackend(): Backend {
     async getMessage(id: number) {
       const found = messages.find((m) => m.id === id);
       return found ? toBody(found) : null;
+    },
+
+    async saveDraft(input) {
+      const owner = findAccount(input.accountId);
+      let drafts = folders.find((f) => f.accountId === input.accountId && f.role === 'drafts');
+      if (!drafts) {
+        drafts = {
+          id: nextFolderId++,
+          accountId: input.accountId,
+          name: 'Drafts',
+          role: 'drafts'
+        };
+        folders.push(drafts);
+      }
+      const now = Math.floor(Date.now() / 1000);
+      const existing = input.id === null ? null : messages.find((m) => m.id === input.id);
+      const patch: Partial<MockMessage> = {
+        folderId: drafts.id,
+        accountId: input.accountId,
+        fromName: owner.displayName || null,
+        fromEmail: owner.email,
+        to: input.to,
+        cc: input.cc,
+        subject: input.subject,
+        bodyText: input.body,
+        snippet: input.body.replace(/\s+/g, ' ').slice(0, 160),
+        date: now,
+        isRead: true
+      };
+      if (existing) {
+        Object.assign(existing, patch);
+        return toSummary(existing);
+      }
+      const created: MockMessage = {
+        id: nextMessageId++,
+        accountId: input.accountId,
+        folderId: drafts.id,
+        subject: input.subject,
+        fromName: owner.displayName || null,
+        fromEmail: owner.email,
+        to: input.to,
+        cc: input.cc,
+        date: now,
+        isRead: true,
+        isStarred: false,
+        bodyText: input.body,
+        bodyHtml: null,
+        attachments: [],
+        snippet: input.body.replace(/\s+/g, ' ').slice(0, 160),
+        hasAttachments: false,
+        threadId: null
+      };
+      messages.push(created);
+      return toSummary(created);
+    },
+
+    async deleteMessage(id: number) {
+      const index = messages.findIndex((m) => m.id === id);
+      if (index >= 0) messages.splice(index, 1);
     },
 
     async searchMessages(query: string, sort: MailSort) {

@@ -7,6 +7,7 @@
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
   import Input from './components/ui/Input.svelte';
+  import Textarea from './components/ui/Textarea.svelte';
   import Card from './components/ui/Card.svelte';
 
   interface Props {
@@ -58,6 +59,186 @@
   function closeReader() {
     selectedId = null;
     selected = null;
+  }
+
+  let composer = $state<{
+    open: boolean;
+    id: number | null;
+    accountId: number | null;
+    to: string;
+    cc: string;
+    subject: string;
+    body: string;
+    saving: boolean;
+    error: string | null;
+    minimized: boolean;
+  }>({
+    open: false,
+    id: null,
+    accountId: null,
+    to: '',
+    cc: '',
+    subject: '',
+    body: '',
+    saving: false,
+    error: null,
+    minimized: false
+  });
+
+  const defaultAccountId = $derived(
+    typeof scope === 'number' ? scope : (accounts[0]?.id ?? null)
+  );
+  const selectedIsDraft = $derived(
+    selected !== null && folders.some((f) => f.id === selected?.folderId && f.role === 'drafts')
+  );
+
+  function ownEmailFor(accountId: number): string | null {
+    return accounts.find((a) => a.id === accountId)?.email ?? null;
+  }
+
+  function openComposer(prefill: {
+    accountId: number | null;
+    to: string;
+    cc?: string;
+    subject: string;
+    body: string;
+    id?: number | null;
+  }) {
+    composer = {
+      open: true,
+      id: prefill.id ?? null,
+      accountId: prefill.accountId,
+      to: prefill.to,
+      cc: prefill.cc ?? '',
+      subject: prefill.subject,
+      body: prefill.body,
+      saving: false,
+      error: null,
+      minimized: false
+    };
+  }
+
+  function composeNew() {
+    openComposer({ accountId: defaultAccountId, to: '', subject: '', body: '' });
+  }
+
+  function quotedBody(message: MessageBody): string {
+    const lines = (message.bodyText ?? '')
+      .split('\n')
+      .map((line) => `> ${line}`)
+      .join('\n');
+    const who = message.fromName ?? message.fromEmail ?? 'someone';
+    return `\n\nOn ${formatFullDate(message.date)}, ${who} wrote:\n${lines}`;
+  }
+
+  function reply(all: boolean) {
+    const current = selected;
+    if (!current) return;
+    const addresses = all
+      ? [current.fromEmail, ...current.to, ...current.cc]
+      : [current.fromEmail];
+    const mine = ownEmailFor(current.accountId);
+    const recipients = addresses.filter(
+      (address): address is string => !!address && address !== mine
+    );
+    openComposer({
+      accountId: current.accountId,
+      to: recipients.join(', '),
+      subject: current.subject.toLowerCase().startsWith('re:')
+        ? current.subject
+        : `Re: ${current.subject}`,
+      body: quotedBody(current)
+    });
+  }
+
+  function forward() {
+    const current = selected;
+    if (!current) return;
+    openComposer({
+      accountId: current.accountId,
+      to: '',
+      subject: current.subject.toLowerCase().startsWith('fwd:')
+        ? current.subject
+        : `Fwd: ${current.subject}`,
+      body: quotedBody(current)
+    });
+  }
+
+  function editDraft() {
+    const current = selected;
+    if (!current) return;
+    openComposer({
+      id: current.id,
+      accountId: current.accountId,
+      to: current.to.join(', '),
+      cc: current.cc.join(', '),
+      subject: current.subject,
+      body: current.bodyText ?? ''
+    });
+  }
+
+  function addressList(value: string): string[] {
+    return value
+      .split(/[,;\n]/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+  }
+
+  async function reloadStream() {
+    await refreshFolders();
+    loadedKey = '';
+    await loadStream(scope, activeFolderId, sort);
+  }
+
+  async function saveDraft() {
+    const accountId = composer.accountId ?? defaultAccountId;
+    if (accountId === null) {
+      composer.error = 'Add an account first.';
+      return;
+    }
+    composer.saving = true;
+    composer.error = null;
+    try {
+      await backend.saveDraft({
+        id: composer.id,
+        accountId,
+        to: addressList(composer.to),
+        cc: addressList(composer.cc),
+        subject: composer.subject.trim(),
+        body: composer.body
+      });
+      composer.open = false;
+      await reloadStream();
+    } catch (err) {
+      composer.error = errorText(err);
+    } finally {
+      composer.saving = false;
+    }
+  }
+
+  async function discardDraft() {
+    const id = composer.id;
+    composer.open = false;
+    if (id === null) return;
+    try {
+      await backend.deleteMessage(id);
+      if (selectedId === id) closeReader();
+      await reloadStream();
+    } catch (err) {
+      error = errorText(err);
+    }
+  }
+
+  async function deleteSelected() {
+    const current = selected;
+    if (!current) return;
+    try {
+      await backend.deleteMessage(current.id);
+      closeReader();
+      await reloadStream();
+    } catch (err) {
+      error = errorText(err);
+    }
   }
 
   function selectInbox(value: string) {
@@ -328,6 +509,10 @@
           <Icon name="close" size={14} />
         </Button>
       {/if}
+      <Button size="sm" class="shrink-0" onclick={composeNew} title="Compose a message">
+        <Icon name="compose" size={15} />
+        <span class="hidden sm:inline">Compose</span>
+      </Button>
     </div>
 
     <div class="flex shrink-0 items-center gap-2 px-3.5 py-2 text-[11px] text-muted-foreground">
@@ -471,6 +656,44 @@
           <Button
             variant="ghost"
             size="icon-sm"
+            onclick={() => reply(false)}
+            aria-label="Reply"
+            title="Reply"
+          >
+            <Icon name="reply" size={15} />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onclick={() => reply(true)}
+            aria-label="Reply all"
+            title="Reply all"
+          >
+            <Icon name="replyAll" size={15} />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onclick={forward}
+            aria-label="Forward"
+            title="Forward"
+          >
+            <Icon name="forward" size={15} />
+          </Button>
+          {#if selectedIsDraft}
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onclick={editDraft}
+              aria-label="Edit draft"
+              title="Edit draft"
+            >
+              <Icon name="compose" size={15} />
+            </Button>
+          {/if}
+          <Button
+            variant="ghost"
+            size="icon-sm"
             onclick={starSelected}
             aria-label={selected.isStarred ? 'Unstar' : 'Star'}
             aria-pressed={selected.isStarred}
@@ -487,6 +710,18 @@
           >
             <Icon name={selected.isRead ? 'mailOpen' : 'mail'} size={15} />
           </Button>
+          {#if selectedIsDraft}
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="hover:text-destructive"
+              onclick={() => void deleteSelected()}
+              aria-label="Discard draft"
+              title="Discard draft"
+            >
+              <Icon name="trash" size={15} />
+            </Button>
+          {/if}
         </div>
       </div>
 
@@ -570,3 +805,101 @@
     {/if}
   </Card>
 </div>
+
+{#if composer.open}
+  <div
+    class={cn(
+      'fixed right-3 bottom-3 z-50 flex w-[min(560px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-xl bg-card text-card-foreground shadow-[0_24px_60px_-18px_rgba(0,0,0,0.9)]',
+      composer.minimized ? 'h-10' : 'h-[min(520px,78vh)]'
+    )}
+    role="dialog"
+    aria-labelledby="compose-title"
+  >
+    <div class="flex h-10 shrink-0 items-center gap-2 bg-secondary/40 px-3">
+      <h2 id="compose-title" class="font-display text-[13px] font-semibold tracking-tight">
+        {composer.id === null ? 'New message' : 'Edit draft'}
+      </h2>
+      <span class="truncate text-[11px] text-muted-foreground">
+        {ownEmailFor(composer.accountId ?? defaultAccountId ?? -1) ?? 'no account'}
+      </span>
+      <div class="ml-auto flex items-center gap-0.5">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onclick={() => (composer.minimized = !composer.minimized)}
+          aria-label={composer.minimized ? 'Expand composer' : 'Minimize composer'}
+          aria-expanded={!composer.minimized}
+          title={composer.minimized ? 'Expand' : 'Minimize'}
+        >
+          <Icon name="chevronDown" size={14} />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onclick={() => (composer.open = false)}
+          aria-label="Close composer"
+          title="Close"
+        >
+          <Icon name="close" size={14} />
+        </Button>
+      </div>
+    </div>
+
+      {#if !composer.minimized}
+      <div class="grid shrink-0 grid-cols-[64px_minmax(0,1fr)] items-center gap-x-3 gap-y-1 px-4 pb-2">
+        <label class="text-[11px] font-medium text-muted-foreground" for="compose-to">To</label>
+        <Input
+          id="compose-to"
+          value={composer.to}
+          oninput={(e) => (composer.to = e.currentTarget.value)}
+          placeholder="name@example.com, another@example.com"
+          autocomplete="off"
+        />
+        <label class="text-[11px] font-medium text-muted-foreground" for="compose-cc">Cc</label>
+        <Input
+          id="compose-cc"
+          value={composer.cc}
+          oninput={(e) => (composer.cc = e.currentTarget.value)}
+          placeholder="Optional"
+          autocomplete="off"
+        />
+        <label class="text-[11px] font-medium text-muted-foreground" for="compose-subject">
+          Subject
+        </label>
+        <Input
+          id="compose-subject"
+          value={composer.subject}
+          oninput={(e) => (composer.subject = e.currentTarget.value)}
+          placeholder="Subject"
+          autocomplete="off"
+        />
+      </div>
+
+      <div class="scroll-area min-h-40 flex-1 px-4">
+        <Textarea
+          value={composer.body}
+          oninput={(e) => (composer.body = e.currentTarget.value)}
+          placeholder="Write your message…"
+          class="min-h-40 resize-none rounded-lg border-0 bg-muted/30 px-3 py-2.5 text-sm leading-relaxed"
+          aria-label="Message body"
+        />
+      </div>
+
+      {#if composer.error}
+        <p class="shrink-0 px-4 pt-2 text-xs text-destructive" role="alert">{composer.error}</p>
+      {/if}
+
+      <div class="flex shrink-0 items-center gap-2 px-4 py-3">
+        <span class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
+          Drafts save locally. Sending arrives with mail sync.
+        </span>
+        <Button variant="ghost" size="sm" onclick={() => void discardDraft()}>
+          {composer.id === null ? 'Cancel' : 'Discard'}
+        </Button>
+        <Button size="sm" onclick={() => void saveDraft()} disabled={composer.saving}>
+          {composer.saving ? 'Saving…' : 'Save draft'}
+        </Button>
+      </div>
+      {/if}
+    </div>
+{/if}
