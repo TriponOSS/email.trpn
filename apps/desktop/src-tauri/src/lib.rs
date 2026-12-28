@@ -30,6 +30,11 @@ fn oauth_client_setting(provider: &str) -> String {
 
 /// Setting that turns IDLE push off when set to `0`.
 const SETTING_IDLE_PUSH: &str = "sync.idlePush";
+/// Minutes between automatic sync passes; `0` turns them off.
+const SETTING_SYNC_INTERVAL: &str = "sync.intervalMinutes";
+const SETTING_SYNC_INTERVAL_DEFAULT_MINUTES: i64 = 10;
+/// When the last automatic sync pass started.
+const SETTING_LAST_SYNC: &str = "sync.lastRun";
 /// Setting that turns desktop notifications off when set to `0`.
 const SETTING_NOTIFICATIONS: &str = "ui.notifications";
 /// How often due event reminders are checked.
@@ -989,8 +994,12 @@ fn start_send(input: SendInput, app: AppHandle, state: State<'_, AppState>) -> R
 #[tauri::command]
 fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
     std::thread::spawn(move || {
-        let outcome =
-            trpn_transport::check_login(&input.host, input.port, &input.username, &input.password);
+        let outcome = trpn_transport::check_login(
+            &input.host,
+            input.port,
+            &input.username,
+            trpn_transport::Credential::Password(&input.password),
+        );
         let payload = match outcome {
             Ok(count) => CheckEvent {
                 mailboxes: Some(count),
