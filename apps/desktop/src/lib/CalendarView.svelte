@@ -116,7 +116,6 @@
           items: selectedDayEvents.map((ev) => ({
             id: String(ev.id),
             label: ev.summary,
-            sub: `${eventTime(ev)}${ev.location ? ` · ${ev.location}` : ''}`,
             dot: calendarColor(ev.calendarId)
           }))
         },
@@ -125,7 +124,6 @@
           items: calendars.map((cal) => ({
             id: `calendar-${cal.id}`,
             label: cal.name,
-            sub: cal.source,
             dot: cal.color,
             disabled: true
           }))

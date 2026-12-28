@@ -184,6 +184,13 @@ export function createBrowserBackend(): Backend {
     deleteAccount: async () => {
       throw new Error(NO_STORE);
     },
+    setAccountPassword: async () => {
+      throw new Error(NO_STORE);
+    },
+    clearAccountPassword: async () => {
+      throw new Error(NO_STORE);
+    },
+    accountPasswordState: async () => false,
     listFolders: async () => [],
     unifiedFolders: async () => [],
     listMessages: async () => [],

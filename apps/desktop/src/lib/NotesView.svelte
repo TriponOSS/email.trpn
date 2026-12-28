@@ -120,7 +120,6 @@
           items: notes.map((note) => ({
             id: String(note.id),
             label: note.title || 'Untitled',
-            sub: formatTime(note.updatedAt),
             active: note.id === selectedId
           }))
         }

@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 
+use serde::Deserialize;
 use tauri::{Manager, State};
 use trpn_core::{
     provider_by_id, provider_presets, Account, AppInfo, CalendarEvent, CalendarInfo, DraftInput,
@@ -7,12 +8,40 @@ use trpn_core::{
 };
 use trpn_store::Store;
 
+const KEYRING_SERVICE: &str = "mail.trpn.desktop";
+
 struct AppState {
     store: Mutex<Store>,
 }
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+fn keyring_entry(account_id: i64) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, &format!("account-{account_id}")).map_err(err)
+}
+
+fn stored_password(account_id: i64) -> Result<Option<String>, String> {
+    match keyring_entry(account_id)?.get_password() {
+        Ok(password) => Ok(Some(password)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddAccountInput {
+    email: String,
+    display_name: String,
+    provider: String,
+    imap_host: Option<String>,
+    imap_port: Option<i64>,
+    smtp_host: Option<String>,
+    smtp_port: Option<i64>,
+    username: Option<String>,
+    password: Option<String>,
 }
 
 #[tauri::command]
@@ -30,35 +59,104 @@ fn list_providers() -> Vec<ProviderPreset> {
 
 #[tauri::command]
 fn list_accounts(state: State<'_, AppState>) -> Result<Vec<Account>, String> {
-    let store = state.store.lock().map_err(err)?;
-    store.accounts().map_err(err)
+    let mut accounts = {
+        let store = state.store.lock().map_err(err)?;
+        store.accounts().map_err(err)?
+    };
+    for account in &mut accounts {
+        account.has_password = stored_password(account.id)?.is_some();
+    }
+    Ok(accounts)
 }
 
 #[tauri::command]
-fn add_account(
-    email: String,
-    display_name: String,
-    provider: String,
+fn set_account_password(
+    account_id: i64,
+    password: String,
     state: State<'_, AppState>,
-) -> Result<Account, String> {
-    let preset =
-        provider_by_id(&provider).ok_or_else(|| format!("unknown provider: {provider}"))?;
-    let email = email.trim().to_string();
+) -> Result<(), String> {
+    {
+        let store = state.store.lock().map_err(err)?;
+        store
+            .account(account_id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown account {account_id}"))?;
+    }
+    keyring_entry(account_id)?
+        .set_password(&password)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn clear_account_password(account_id: i64) -> Result<(), String> {
+    match keyring_entry(account_id)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+#[tauri::command]
+fn account_password_state(account_id: i64) -> Result<bool, String> {
+    Ok(stored_password(account_id)?.is_some())
+}
+
+#[tauri::command]
+fn add_account(input: AddAccountInput, state: State<'_, AppState>) -> Result<Account, String> {
+    let preset = provider_by_id(&input.provider)
+        .ok_or_else(|| format!("unknown provider: {}", input.provider))?;
+    let email = input.email.trim().to_string();
     if !email.contains('@') {
         return Err("enter a valid email address".to_string());
     }
-    let store = state.store.lock().map_err(err)?;
-    let account = store
-        .add_account(&email, display_name.trim(), &preset.id, &preset.kind, None)
-        .map_err(err)?;
-    for (name, role) in [
-        ("Inbox", FolderRole::Inbox),
-        ("Sent", FolderRole::Sent),
-        ("Drafts", FolderRole::Drafts),
-        ("Trash", FolderRole::Trash),
-    ] {
-        store.add_folder(account.id, name, &role).map_err(err)?;
+
+    let imap_host = input.imap_host.clone().or_else(|| preset.imap_host.clone());
+    let imap_port = input.imap_port.or(preset.imap_port.map(i64::from));
+    let smtp_host = input.smtp_host.clone().or_else(|| preset.smtp_host.clone());
+    let smtp_port = input.smtp_port.or(preset.smtp_port.map(i64::from));
+    let username = input.username.clone();
+
+    let mut account = {
+        let store = state.store.lock().map_err(err)?;
+        let account = store
+            .add_account(
+                &email,
+                input.display_name.trim(),
+                &preset.id,
+                &preset.kind,
+                None,
+            )
+            .map_err(err)?;
+        store
+            .set_account_servers(
+                account.id,
+                imap_host.as_deref(),
+                imap_port,
+                smtp_host.as_deref(),
+                smtp_port,
+                username.as_deref(),
+            )
+            .map_err(err)?;
+        for (name, role) in [
+            ("Inbox", FolderRole::Inbox),
+            ("Sent", FolderRole::Sent),
+            ("Drafts", FolderRole::Drafts),
+            ("Trash", FolderRole::Trash),
+        ] {
+            store.add_folder(account.id, name, &role).map_err(err)?;
+        }
+        account
+    };
+
+    if let Some(password) = input.password.as_deref().filter(|value| !value.is_empty()) {
+        keyring_entry(account.id)?.set_password(password).map_err(err)?;
     }
+
+    account.imap_host = imap_host;
+    account.imap_port = imap_port;
+    account.smtp_host = smtp_host;
+    account.smtp_port = smtp_port;
+    account.username = username;
+    account.has_password = stored_password(account.id)?.is_some();
     Ok(account)
 }
 
@@ -202,6 +300,9 @@ pub fn run() {
             list_accounts,
             add_account,
             delete_account,
+            set_account_password,
+            clear_account_password,
+            account_password_state,
             list_folders,
             list_messages,
             unified_folders,

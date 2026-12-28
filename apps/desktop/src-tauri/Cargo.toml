@@ -11,6 +11,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { workspace = true }
 
 [dependencies]
+serde = { workspace = true }
 tauri = { workspace = true }
+keyring = { version = "3", default-features = false, features = [
+    "linux-native",
+    "apple-native",
+    "windows-native",
+] }
 trpn-core = { workspace = true }
 trpn-store = { workspace = true }

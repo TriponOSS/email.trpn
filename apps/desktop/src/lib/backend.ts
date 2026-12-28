@@ -20,6 +20,12 @@ export interface AddAccountInput {
   email: string;
   displayName: string;
   provider: string;
+  imapHost?: string | null;
+  imapPort?: number | null;
+  smtpHost?: string | null;
+  smtpPort?: number | null;
+  username?: string | null;
+  password?: string | null;
 }
 
 export interface Backend {
@@ -28,6 +34,9 @@ export interface Backend {
   listAccounts(): Promise<Account[]>;
   addAccount(input: AddAccountInput): Promise<Account>;
   deleteAccount(id: number): Promise<void>;
+  setAccountPassword(accountId: number, password: string): Promise<void>;
+  clearAccountPassword(accountId: number): Promise<void>;
+  accountPasswordState(accountId: number): Promise<boolean>;
   listFolders(accountId: number): Promise<Folder[]>;
   /** Folders from every account collapsed by role. */
   unifiedFolders(): Promise<Folder[]>;
@@ -65,6 +74,10 @@ const tauriBackend: Backend = {
   listAccounts: () => invoke<Account[]>('list_accounts'),
   addAccount: (input) => invoke<Account>('add_account', { ...input }),
   deleteAccount: (id) => invoke<void>('delete_account', { id }),
+  setAccountPassword: (accountId, password) =>
+    invoke<void>('set_account_password', { accountId, password }),
+  clearAccountPassword: (accountId) => invoke<void>('clear_account_password', { accountId }),
+  accountPasswordState: (accountId) => invoke<boolean>('account_password_state', { accountId }),
   listFolders: (accountId) => invoke<Folder[]>('list_folders', { accountId }),
   unifiedFolders: () => invoke<Folder[]>('unified_folders'),
   listMessages: (folderId, sort) => invoke<MessageSummary[]>('list_messages', { folderId, sort }),

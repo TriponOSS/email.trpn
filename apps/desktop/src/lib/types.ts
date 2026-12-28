@@ -28,6 +28,13 @@ export interface Account {
   kind: AccountKind;
   provider: string;
   color: string | null;
+  imapHost: string | null;
+  imapPort: number | null;
+  smtpHost: string | null;
+  smtpPort: number | null;
+  username: string | null;
+  /** True when a password or token is stored in the OS keyring for this account. */
+  hasPassword: boolean;
 }
 
 export type FolderRole = 'inbox' | 'sent' | 'drafts' | 'archive' | 'trash' | 'spam' | 'custom';

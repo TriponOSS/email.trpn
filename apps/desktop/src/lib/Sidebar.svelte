@@ -58,12 +58,7 @@
                 <Icon name={item.icon} size={15} />
               </span>
             {/if}
-            <span class="min-w-0 flex-1 max-[900px]:hidden">
-              <span class="block truncate text-[13px]">{item.label}</span>
-              {#if item.sub}
-                <span class="block truncate text-[10px] text-muted-foreground">{item.sub}</span>
-              {/if}
-            </span>
+            <span class="min-w-0 flex-1 truncate text-[13px] max-[900px]:hidden">{item.label}</span>
             {#if item.badge}
               <span class="shrink-0 text-[10px] font-medium text-muted-foreground max-[900px]:hidden">
                 {item.badge}

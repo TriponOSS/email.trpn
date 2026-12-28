@@ -40,6 +40,14 @@ pub struct Account {
     /// Id from the built-in provider catalog (e.g. "google", "proton", "custom").
     pub provider: String,
     pub color: Option<String>,
+    pub imap_host: Option<String>,
+    pub imap_port: Option<i64>,
+    pub smtp_host: Option<String>,
+    pub smtp_port: Option<i64>,
+    /// Login name when it differs from the address (e.g. Proton Bridge short address).
+    pub username: Option<String>,
+    /// True when a password or token is stored in the OS keyring for this account.
+    pub has_password: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -232,9 +240,17 @@ mod tests {
             kind: AccountKind::ProtonBridge,
             provider: "proton-bridge".into(),
             color: None,
+            imap_host: Some("127.0.0.1".into()),
+            imap_port: Some(1143),
+            smtp_host: Some("127.0.0.1".into()),
+            smtp_port: Some(1025),
+            username: None,
+            has_password: false,
         };
         let json = serde_json::to_string(&account).unwrap();
         assert!(json.contains("\"displayName\":\"A\""));
         assert!(json.contains("\"kind\":\"protonBridge\""));
+        assert!(json.contains("\"imapPort\":1143"));
+        assert!(json.contains("\"hasPassword\":false"));
     }
 }

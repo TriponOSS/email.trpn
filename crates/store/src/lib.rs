@@ -24,6 +24,11 @@ CREATE TABLE accounts (
     kind TEXT NOT NULL DEFAULT 'imap',
     provider TEXT NOT NULL DEFAULT 'custom',
     color TEXT,
+    imap_host TEXT,
+    imap_port INTEGER,
+    smtp_host TEXT,
+    smtp_port INTEGER,
+    username TEXT,
     created_at INTEGER NOT NULL
 );
 
@@ -166,7 +171,7 @@ END;
 
 "#;
 
-/// Row payload for inserting a cached message. Watch-only: no secrets involved.
+/// Row payload for inserting a cached message.
 pub struct NewMessage<'a> {
     pub account_id: i64,
     pub folder_id: i64,
@@ -231,22 +236,39 @@ impl Store {
         color: Option<&str>,
     ) -> Result<Account, StoreError> {
         self.conn.execute(
-            "INSERT INTO accounts (email, display_name, kind, provider, color, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO accounts (email, display_name, kind, provider, color, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![email, display_name, kind.as_str(), provider, color, now_ts()],
         )?;
-        Ok(Account {
-            id: self.conn.last_insert_rowid(),
-            email: email.to_string(),
-            display_name: display_name.to_string(),
-            kind: kind.clone(),
-            provider: provider.to_string(),
-            color: color.map(str::to_string),
-        })
+        let id = self.conn.last_insert_rowid();
+        self.account(id)?
+            .ok_or_else(|| StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
+    }
+
+    /// Point an account at specific servers (manual entry, or a provider the catalogue lacks).
+    pub fn set_account_servers(
+        &self,
+        id: i64,
+        imap_host: Option<&str>,
+        imap_port: Option<i64>,
+        smtp_host: Option<&str>,
+        smtp_port: Option<i64>,
+        username: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE accounts SET imap_host = ?1, imap_port = ?2, smtp_host = ?3, smtp_port = ?4,
+                    username = ?5
+             WHERE id = ?6",
+            params![imap_host, imap_port, smtp_host, smtp_port, username, id],
+        )?;
+        Ok(())
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, email, display_name, kind, provider, color FROM accounts ORDER BY id",
+            "SELECT id, email, display_name, kind, provider, color, imap_host, imap_port, smtp_host,
+                    smtp_port, username
+             FROM accounts ORDER BY id",
         )?;
         let out = stmt
             .query_map([], |row| {
@@ -257,6 +279,12 @@ impl Store {
                     kind: AccountKind::from_db(&row.get::<_, String>(3)?),
                     provider: row.get(4)?,
                     color: row.get(5)?,
+                    imap_host: row.get(6)?,
+                    imap_port: row.get(7)?,
+                    smtp_host: row.get(8)?,
+                    smtp_port: row.get(9)?,
+                    username: row.get(10)?,
+                    has_password: false,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -924,6 +952,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(account.provider, "custom");
+        assert!(!account.has_password);
+        store
+            .set_account_servers(
+                account.id,
+                Some("imap.example.com"),
+                Some(993),
+                Some("smtp.example.com"),
+                Some(465),
+                Some("mara@example.com"),
+            )
+            .unwrap();
+        let stored = store.account(account.id).unwrap().unwrap();
+        assert_eq!(stored.imap_host.as_deref(), Some("imap.example.com"));
+        assert_eq!(stored.imap_port, Some(993));
+        assert_eq!(stored.smtp_port, Some(465));
+        assert_eq!(stored.username.as_deref(), Some("mara@example.com"));
         let folder = store
             .add_folder(account.id, "Inbox", &FolderRole::Inbox)
             .unwrap();

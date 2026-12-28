@@ -8,6 +8,7 @@
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
   import Badge from './components/ui/Badge.svelte';
+  import Input from './components/ui/Input.svelte';
   import Card from './components/ui/Card.svelte';
 
   interface Props {
@@ -32,16 +33,18 @@
 
   type Category = 'appearance' | 'accounts' | 'about';
 
-  const categories: Array<{ id: Category; label: string; sub: string; icon: string }> = [
-    { id: 'appearance', label: 'Appearance', sub: 'Theme', icon: 'sun' },
-    { id: 'accounts', label: 'Accounts', sub: 'Inboxes and providers', icon: 'mail' },
-    { id: 'about', label: 'About', sub: 'Version and policies', icon: 'shield' }
+  const categories: Array<{ id: Category; label: string; icon: string }> = [
+    { id: 'appearance', label: 'Appearance', icon: 'sun' },
+    { id: 'accounts', label: 'Accounts', icon: 'mail' },
+    { id: 'about', label: 'About', icon: 'shield' }
   ];
 
   let category = $state<Category>('appearance');
   let providers = $state<ProviderPreset[]>([]);
   let info = $state<AppInfo>({ name: 'trpn.mail', version: '0.1.0' });
   let confirmId = $state<number | null>(null);
+  let passwordFor = $state<number | null>(null);
+  let passwordDraft = $state('');
   let error = $state<string | null>(null);
 
   const protonAccounts = $derived(accounts.filter((account) => account.kind === 'protonApi'));
@@ -54,6 +57,28 @@
     if (account.kind === 'protonApi') return 'Proton · unofficial';
     if (account.kind === 'protonBridge') return 'Proton Bridge';
     return 'IMAP / SMTP';
+  }
+
+  async function savePassword(accountId: number) {
+    error = null;
+    try {
+      await backend.setAccountPassword(accountId, passwordDraft);
+      passwordFor = null;
+      passwordDraft = '';
+      await onaccountschange();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function forgetPassword(accountId: number) {
+    error = null;
+    try {
+      await backend.clearAccountPassword(accountId);
+      await onaccountschange();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
   }
 
   async function removeAccount(id: number) {
@@ -75,7 +100,6 @@
           items: categories.map((entry) => ({
             id: entry.id,
             label: entry.label,
-            sub: entry.sub,
             icon: entry.icon,
             active: entry.id === category
           }))
@@ -166,7 +190,8 @@
           </p>
         {:else}
           {#each accounts as account (account.id)}
-            <div class="flex items-center gap-3 rounded-lg p-3">
+            <div class="rounded-lg p-3">
+              <div class="flex items-center gap-3">
               <span
                 class="flex size-9 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
                 style:background={avatarTint(account.email)}
@@ -209,6 +234,58 @@
                     <Icon name="trash" size={14} />
                   </Button>
                 {/if}
+                </div>
+              </div>
+
+              <div class="mt-2.5 flex flex-wrap items-center gap-2 pl-12 text-[11px] text-muted-foreground">
+                {#if account.imapHost}
+                  <span class="font-mono">{account.imapHost}:{account.imapPort ?? '—'}</span>
+                {/if}
+                {#if account.hasPassword}
+                  <Badge variant="secondary">Password in keyring</Badge>
+                {:else}
+                  <Badge variant="outline">No password</Badge>
+                {/if}
+
+                {#if passwordFor === account.id}
+                  <Input
+                    type="password"
+                    value={passwordDraft}
+                    oninput={(e) => (passwordDraft = e.currentTarget.value)}
+                    placeholder="App password"
+                    autocomplete="off"
+                    class="h-7 w-44 text-xs"
+                  />
+                  <Button
+                    size="sm"
+                    onclick={() => void savePassword(account.id)}
+                    disabled={!passwordDraft}
+                  >
+                    Save
+                  </Button>
+                  <Button variant="ghost" size="sm" onclick={() => (passwordFor = null)}>Cancel</Button>
+                {:else}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onclick={() => {
+                      passwordFor = account.id;
+                      passwordDraft = '';
+                    }}
+                  >
+                    Set password
+                  </Button>
+                  {#if account.hasPassword}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="hover:text-destructive"
+                      onclick={() => void forgetPassword(account.id)}
+                    >
+                      Clear
+                    </Button>
+                  {/if}
+                {/if}
               </div>
             </div>
           {/each}
@@ -219,34 +296,21 @@
     <Card class="p-4">
       <h2 class="font-display text-base font-semibold tracking-tight">Provider catalogue</h2>
       <p class="mt-1 text-xs text-muted-foreground">
-        {providers.length} presets, plus any standard IMAP/SMTP server. Sign-in flows land with mail
-        sync in M1.
+        {providers.length} presets, plus any standard IMAP/SMTP server.
       </p>
-      <div class="mt-3 grid gap-2 sm:grid-cols-2">
+      <div class="mt-2 divide-y divide-border/50">
         {#each providers as preset (preset.id)}
-          <div
-            class={cn('rounded-lg p-3', preset.experimental && 'ring-1 ring-primary/30 ring-inset')}
-          >
-            <div class="flex items-center gap-2">
-              <p class="truncate text-[13px] font-medium">{preset.label}</p>
-              {#if preset.experimental}
-                <Badge variant="accent">unofficial</Badge>
-              {/if}
-            </div>
-            <p class="mt-1 font-mono text-[10px] text-muted-foreground">
-              {preset.auth === 'oauth2'
-                ? 'OAuth2'
-                : preset.auth === 'appPassword'
-                  ? 'App password'
-                  : 'Password'}
-              {#if preset.imapHost}
-                · {preset.imapHost}:{preset.imapPort}
-              {/if}
-            </p>
-            {#if preset.caldavUrl}
-              <p class="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
-                CalDAV · {preset.caldavUrl}
-              </p>
+          <div class="flex items-center gap-3 py-2.5">
+            <span
+              class="font-display flex size-8 shrink-0 items-center justify-center rounded-lg text-[13px] font-semibold text-white"
+              style:background={avatarTint(preset.id)}
+              aria-hidden="true"
+            >
+              {preset.label.trim().charAt(0).toUpperCase()}
+            </span>
+            <span class="min-w-0 flex-1 truncate text-[13px] font-medium">{preset.label}</span>
+            {#if preset.experimental}
+              <Badge variant="accent">unofficial</Badge>
             {/if}
           </div>
         {/each}

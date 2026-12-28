@@ -384,13 +384,11 @@
       {
         id: 'all',
         label: 'All accounts',
-        sub: 'Every inbox combined',
         active: scope === 'all'
       },
       ...accounts.map((acc) => ({
         id: `account-${acc.id}`,
         label: acc.displayName || acc.email,
-        sub: acc.email,
         active: scope === acc.id
       }))
     ];
@@ -404,7 +402,6 @@
                 {
                   id: 'folder-all',
                   label: scope === 'all' ? 'Inbox + Archive' : 'All mail',
-                  sub: scope === 'all' ? 'Combined default' : 'Inbox and archive',
                   active: activeFolderId === null
                 },
                 ...folders.map((folder) => ({
