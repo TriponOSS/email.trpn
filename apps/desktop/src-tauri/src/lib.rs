@@ -290,10 +290,7 @@ fn push_flags(state: &AppState, message_id: i64, seen: bool, flagged: bool) {
             }
             Ok(Some((account, mailbox, uid as u32)))
         })();
-        match resolved {
-            Ok(target) => target,
-            Err(_) => None,
-        }
+        resolved.unwrap_or_default()
     };
 
     let Some((account, mailbox, uid)) = target else {
