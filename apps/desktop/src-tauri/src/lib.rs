@@ -269,12 +269,10 @@ fn start_sync(
     let accounts = {
         let store = state.store.lock().map_err(err)?;
         match account_id {
-            Some(id) => vec![
-                store
-                    .account(id)
-                    .map_err(err)?
-                    .ok_or_else(|| format!("unknown account {id}"))?,
-            ],
+            Some(id) => vec![store
+                .account(id)
+                .map_err(err)?
+                .ok_or_else(|| format!("unknown account {id}"))?],
             None => store.accounts().map_err(err)?,
         }
     };

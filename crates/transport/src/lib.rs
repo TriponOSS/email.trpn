@@ -91,7 +91,9 @@ pub fn parse_message(raw: &[u8], flags: &[String]) -> Option<ParsedMessage> {
         .map(|date| date.to_timestamp())
         .unwrap_or_else(|| now_ts());
     let read = flags.iter().any(|flag| flag.eq_ignore_ascii_case("\\Seen"));
-    let starred = flags.iter().any(|flag| flag.eq_ignore_ascii_case("\\Flagged"));
+    let starred = flags
+        .iter()
+        .any(|flag| flag.eq_ignore_ascii_case("\\Flagged"));
     Some(ParsedMessage {
         subject: parsed.subject().unwrap_or_default().to_string(),
         from_name,
@@ -122,7 +124,11 @@ fn imap_err<E: std::fmt::Display>(err: E) -> MailError {
 }
 
 /// Fetch new mail from IMAP into the local store. Runs synchronously; call it off the UI thread.
-pub fn sync_account(store: &Store, account: &Account, password: &str) -> Result<SyncReport, MailError> {
+pub fn sync_account(
+    store: &Store,
+    account: &Account,
+    password: &str,
+) -> Result<SyncReport, MailError> {
     let host = account
         .imap_host
         .clone()
@@ -135,11 +141,16 @@ pub fn sync_account(store: &Store, account: &Account, password: &str) -> Result<
 
     let tls = native_tls::TlsConnector::builder().build()?;
     let client = imap::connect((host.as_str(), port), host.as_str(), &tls).map_err(imap_err)?;
-    let mut session = client.login(login.as_str(), password).map_err(|e| imap_err(e.0))?;
+    let mut session = client
+        .login(login.as_str(), password)
+        .map_err(|e| imap_err(e.0))?;
     let mut report = SyncReport::default();
 
     let mailboxes = session.list(None, Some("*")).map_err(imap_err)?;
-    let names: Vec<String> = mailboxes.iter().map(|name| name.name().to_string()).collect();
+    let names: Vec<String> = mailboxes
+        .iter()
+        .map(|name| name.name().to_string())
+        .collect();
 
     for raw_name in names {
         let role = role_for_mailbox(&raw_name);
@@ -150,11 +161,7 @@ pub fn sync_account(store: &Store, account: &Account, password: &str) -> Result<
             Ok(mailbox) => mailbox,
             Err(_) => continue,
         };
-        let folder = store.ensure_folder(
-            account.id,
-            &folder_name_for_mailbox(&raw_name),
-            &role,
-        )?;
+        let folder = store.ensure_folder(account.id, &folder_name_for_mailbox(&raw_name), &role)?;
         let uidvalidity = mailbox.uid_validity.unwrap_or(0) as i64;
         let uidnext = mailbox.uid_next.unwrap_or(0) as i64;
         report.folders += 1;
@@ -268,7 +275,10 @@ Thanks,\r\nAria\r\n";
         let parsed = parse_message(raw, &["\\Seen".to_string()]).expect("parsed");
         assert_eq!(parsed.subject, "Quarterly invoice review");
         assert_eq!(parsed.from_name.as_deref(), Some("Aria Chen"));
-        assert_eq!(parsed.from_email.as_deref(), Some("aria@studio-north.example"));
+        assert_eq!(
+            parsed.from_email.as_deref(),
+            Some("aria@studio-north.example")
+        );
         assert_eq!(parsed.to.len(), 2);
         assert_eq!(parsed.cc.len(), 1);
         assert!(parsed.is_read);
