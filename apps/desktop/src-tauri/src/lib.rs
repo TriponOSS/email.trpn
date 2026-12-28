@@ -712,7 +712,10 @@ fn list_events(state: State<'_, AppState>) -> Result<Vec<CalendarEvent>, String>
 }
 
 /// Account, collection URL and login for one CalDAV connection.
-fn calendar_connection(store: &Store, account_id: i64) -> Result<(Account, String, String), String> {
+fn calendar_connection(
+    store: &Store,
+    account_id: i64,
+) -> Result<(Account, String, String), String> {
     let account = store
         .account(account_id)
         .map_err(err)?
@@ -751,7 +754,13 @@ fn sync_calendars_for(
 }
 
 /// Upload or remove one event on its CalDAV collection, off the UI thread.
-fn spawn_calendar_write(state: &AppState, app: &AppHandle, calendar_id: i64, event_id: i64, delete: bool) {
+fn spawn_calendar_write(
+    state: &AppState,
+    app: &AppHandle,
+    calendar_id: i64,
+    event_id: i64,
+    delete: bool,
+) {
     let store = Arc::clone(&state.store);
     let app = app.clone();
     std::thread::spawn(move || {
@@ -774,8 +783,10 @@ fn spawn_calendar_write(state: &AppState, app: &AppHandle, calendar_id: i64, eve
             let username = source.username.clone().unwrap_or_default();
             let store = store.lock().map_err(err)?;
             if delete {
-                trpn_transport::delete_calendar_event(&store, &source, &username, &password, event_id)
-                    .map_err(err)
+                trpn_transport::delete_calendar_event(
+                    &store, &source, &username, &password, event_id,
+                )
+                .map_err(err)
             } else {
                 trpn_transport::push_calendar_event(&store, &source, &username, &password, event_id)
                     .map_err(err)
@@ -958,7 +969,10 @@ fn save_event(
 fn delete_event(id: i64, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let calendar_id = {
         let store = state.store.lock().map_err(err)?;
-        let calendar_id = store.stored_event(id).map_err(err)?.map(|event| event.calendar_id);
+        let calendar_id = store
+            .stored_event(id)
+            .map_err(err)?
+            .map(|event| event.calendar_id);
         store.delete_event(id).map_err(err)?;
         calendar_id
     };
@@ -1273,8 +1287,12 @@ fn flush_outbox(state: &AppState, app: &AppHandle) {
                     sent_mailbox(&store, account.id)?
                 };
                 if let Some(mailbox) = mailbox {
-                    let _ =
-                        trpn_transport::append_message(&account, &password, &mailbox, &item.raw_mime);
+                    let _ = trpn_transport::append_message(
+                        &account,
+                        &password,
+                        &mailbox,
+                        &item.raw_mime,
+                    );
                 }
             }
             Ok(())

@@ -604,10 +604,7 @@ pub fn append_message(
 
     let mut session = open_session(account, password)?;
     let flags = [Flag::Seen];
-    if session
-        .append_with_flags(mailbox, raw, &flags)
-        .is_err()
-    {
+    if session.append_with_flags(mailbox, raw, &flags).is_err() {
         session.create(mailbox).map_err(imap_err)?;
         session
             .append_with_flags(mailbox, raw, &flags)

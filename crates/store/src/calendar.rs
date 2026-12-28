@@ -185,7 +185,10 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(&format!("{EVENT_SELECT} WHERE id = ?1"))?;
-        let event = stmt.query_map(params![id], row_to_event)?.next().transpose()?;
+        let event = stmt
+            .query_map(params![id], row_to_event)?
+            .next()
+            .transpose()?;
         Ok(event)
     }
 

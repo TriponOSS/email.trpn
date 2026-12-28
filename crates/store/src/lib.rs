@@ -1161,7 +1161,6 @@ impl Store {
             .execute("DELETE FROM notes WHERE id = ?1", params![id])?;
         Ok(())
     }
-
 }
 
 fn now_ts() -> i64 {
@@ -1749,7 +1748,13 @@ mod tests {
         };
         let href = "https://dav.example.com/cal/standup.ics";
         let id = store
-            .upsert_dav_event(calendar.id, href, Some("\"v1\""), &input, Some("BEGIN:VEVENT"))
+            .upsert_dav_event(
+                calendar.id,
+                href,
+                Some("\"v1\""),
+                &input,
+                Some("BEGIN:VEVENT"),
+            )
             .unwrap();
 
         // The same href pulled again updates in place instead of duplicating.
@@ -1786,7 +1791,10 @@ mod tests {
         assert_eq!(store.events().unwrap().len(), 1);
 
         let stale = store
-            .stale_event_ids(calendar.id, &["https://dav.example.com/cal/other.ics".to_string()])
+            .stale_event_ids(
+                calendar.id,
+                &["https://dav.example.com/cal/other.ics".to_string()],
+            )
             .unwrap();
         assert_eq!(stale, vec![id]);
     }

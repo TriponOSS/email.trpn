@@ -153,8 +153,8 @@ fn parse_datetime(value: &str, tzid: Option<&str>, is_date: bool) -> Option<i64>
         return Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp());
     }
     let utc = value.ends_with('Z') || value.ends_with('z');
-    let naive = NaiveDateTime::parse_from_str(value.trim_end_matches(['Z', 'z']), "%Y%m%dT%H%M%S")
-        .ok()?;
+    let naive =
+        NaiveDateTime::parse_from_str(value.trim_end_matches(['Z', 'z']), "%Y%m%dT%H%M%S").ok()?;
     if utc {
         return Some(naive.and_utc().timestamp());
     }
@@ -180,7 +180,9 @@ pub fn format_utc(timestamp: i64) -> String {
 pub fn parse_trigger_minutes(value: &str) -> Option<i64> {
     let trimmed = value.trim();
     let positive = !trimmed.starts_with('-');
-    let body = trimmed.trim_start_matches(['-', '+']).trim_start_matches('P');
+    let body = trimmed
+        .trim_start_matches(['-', '+'])
+        .trim_start_matches('P');
     let (date_part, time_part) = match body.split_once('T') {
         Some((date, time)) => (date, time),
         None => (body, ""),
@@ -240,7 +242,8 @@ pub fn parse_events(ics: &str) -> Vec<IcsEvent> {
                     current.uid = format!("trpn-{}-{}", current.starts_at, events.len());
                 }
                 if !has_end {
-                    current.ends_at = current.starts_at + if current.all_day { 86_400 } else { 3_600 };
+                    current.ends_at =
+                        current.starts_at + if current.all_day { 86_400 } else { 3_600 };
                 }
                 events.push(current.clone());
             }
@@ -330,7 +333,11 @@ pub fn build_event(event: &IcsEvent) -> String {
     out.push_str("CALSCALE:GREGORIAN\r\n");
     out.push_str("BEGIN:VEVENT\r\n");
     out.push_str(&fold_line(&format!("UID:{}", escape_text(&event.uid))));
-    let stamp = format_utc(if event.starts_at > 0 { event.starts_at } else { 0 });
+    let stamp = format_utc(if event.starts_at > 0 {
+        event.starts_at
+    } else {
+        0
+    });
     out.push_str(&fold_line(&format!("DTSTAMP:{stamp}")));
     let (start, end) = if event.all_day {
         (
@@ -347,7 +354,10 @@ pub fn build_event(event: &IcsEvent) -> String {
         out.push_str(&fold_line(&format!("DTSTART:{start}")));
         out.push_str(&fold_line(&format!("DTEND:{end}")));
     }
-    out.push_str(&fold_line(&format!("SUMMARY:{}", escape_text(&event.summary))));
+    out.push_str(&fold_line(&format!(
+        "SUMMARY:{}",
+        escape_text(&event.summary)
+    )));
     if let Some(location) = event.location.as_deref().filter(|value| !value.is_empty()) {
         out.push_str(&fold_line(&format!("LOCATION:{}", escape_text(location))));
     }
@@ -368,7 +378,10 @@ pub fn build_event(event: &IcsEvent) -> String {
         out.push_str("BEGIN:VALARM\r\n");
         out.push_str("ACTION:DISPLAY\r\n");
         out.push_str(&fold_line(&format!("TRIGGER:-PT{minutes}M")));
-        out.push_str(&fold_line(&format!("DESCRIPTION:{}", escape_text(&event.summary))));
+        out.push_str(&fold_line(&format!(
+            "DESCRIPTION:{}",
+            escape_text(&event.summary)
+        )));
         out.push_str("END:VALARM\r\n");
     }
     out.push_str("END:VEVENT\r\n");

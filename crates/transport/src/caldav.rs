@@ -45,8 +45,7 @@ const QUERY_TEMPLATE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 </c:calendar-query>"#;
 
 fn auth_header(username: &str, password: &str) -> String {
-    let token =
-        base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+    let token = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
     format!("Basic {token}")
 }
 
@@ -83,9 +82,7 @@ fn request(
         }
         Err(ureq::Error::Status(status, response)) => Ok((
             status,
-            response
-                .into_string()
-                .unwrap_or_else(|_| String::new()),
+            response.into_string().unwrap_or_else(|_| String::new()),
         )),
         Err(error) => Err(MailError::Config(format!("caldav request failed: {error}"))),
     }
@@ -203,7 +200,14 @@ pub fn parse_resources(xml: &str, base: &str) -> Vec<DavResource> {
 /// Find the calendar collections reachable from a CalDAV entry point (usually `/.well-known/caldav`
 /// or a home URL such as `https://caldav.fastmail.com`).
 pub fn discover(url: &str, username: &str, password: &str) -> Result<Vec<DavCalendar>, MailError> {
-    let (status, body) = request("PROPFIND", url, username, password, Some("0"), PRINCIPAL_BODY)?;
+    let (status, body) = request(
+        "PROPFIND",
+        url,
+        username,
+        password,
+        Some("0"),
+        PRINCIPAL_BODY,
+    )?;
     if status >= 400 {
         return Err(status_error("caldav principal lookup", status));
     }
@@ -367,7 +371,10 @@ END:VCALENDAR
             "https://dav.example.com/dav/work/"
         );
         assert_eq!(
-            join_url("https://dav.example.com/dav/", "https://other.example.com/x/"),
+            join_url(
+                "https://dav.example.com/dav/",
+                "https://other.example.com/x/"
+            ),
             "https://other.example.com/x/"
         );
     }
