@@ -1,16 +1,25 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { backend, browserPreview, onSendEvent, onSyncEvent } from './backend';
+  import { onDestroy, onMount } from 'svelte';
+  import {
+    backend,
+    browserPreview,
+    onAttachmentEvent,
+    onCalendarEvent,
+    onOutboxEvent,
+    onSendEvent,
+    onSyncEvent
+  } from './backend';
   import { session } from './session';
   import type {
     Account,
+    CalendarInfo,
     Folder,
     FolderRole,
     MailSort,
     MessageBody,
     MessageSummary
   } from './types';
-  import { avatarTint, formatBytes, formatFullDate, formatTime, initials } from './format';
+  import { avatarTint, formatFullDate, formatTime, initials } from './format';
   import { sidemenu, type SideMenu, type SideMenuItem } from './sidemenu.svelte';
   import { cn } from './cn';
   import Icon from './Icon.svelte';
@@ -48,6 +57,26 @@
   let syncing = $state(false);
   let syncStatus = $state<string | null>(null);
   let syncError = $state(false);
+  let queued = $state(0);
+  let flushingQueued = $state(false);
+  let outboxError = $state<string | null>(null);
+  let attachmentStatus = $state<Record<number, { text: string; error: boolean }>>({});
+  let conversation = $state<{
+    threadId: number;
+    items: ConversationItem[];
+    expanded: number[];
+  } | null>(null);
+  let conversationLoading = $state(false);
+  let calendars = $state<CalendarInfo[]>([]);
+  let inviteRaw = $state<string | null>(null);
+  let inviteCalendarId = $state<number | null>(null);
+  let inviteResult = $state<{ text: string; error: boolean } | null>(null);
+  let addingInvite = $state(false);
+
+  interface ConversationItem {
+    summary: MessageSummary;
+    body: MessageBody | null;
+  }
 
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -61,17 +90,55 @@
       ? 'All inboxes'
       : `${scopeAccount?.displayName || scopeAccount?.email || 'Account'}${activeFolder ? ` · ${activeFolder.name}` : ' · All mail'}`
   );
-  const paragraphs = $derived(
-    (selected?.bodyText ?? '').split(/\n{2,}/).filter((p) => p.trim().length > 0)
+  const threadCounts = $derived.by(() => {
+    const counts = new Map<number, number>();
+    for (const message of messages) {
+      if (message.threadId === null) continue;
+      counts.set(message.threadId, (counts.get(message.threadId) ?? 0) + 1);
+    }
+    return counts;
+  });
+  const conversationSubject = $derived(
+    conversation && conversation.items.length > 0
+      ? conversation.items[conversation.items.length - 1].summary.subject
+      : ''
   );
+  const inviteSummary = $derived.by(() => {
+    if (!inviteRaw) return null;
+    const match = inviteRaw.match(/^SUMMARY(?:;[^:]*)*:(.*)$/im);
+    const value = match?.[1]?.trim();
+    return value
+      ? value.replace(/\\n/gi, ' ').replace(/\\,/g, ',').replace(/\\;/g, ';').replace(/\\\\/g, '\\')
+      : null;
+  });
 
   function errorText(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
   }
 
+  function textParagraphs(bodyText: string | null): string[] {
+    return (bodyText ?? '').split(/\n{2,}/).filter((p) => p.trim().length > 0);
+  }
+
+  function attachmentSize(bytes: number): string {
+    if (bytes < 1000) return `${bytes} B`;
+    if (bytes < 1000 * 1000) return `${(bytes / 1000).toFixed(1)} kB`;
+    if (bytes < 1000 * 1000 * 1000) return `${(bytes / 1000000).toFixed(1)} MB`;
+    return `${(bytes / 1000000000).toFixed(1)} GB`;
+  }
+
+  function threadCount(summary: MessageSummary): number {
+    return summary.threadId === null ? 0 : (threadCounts.get(summary.threadId) ?? 0);
+  }
+
   function closeReader() {
     selectedId = null;
     selected = null;
+    conversation = null;
+    conversationLoading = false;
+    inviteRaw = null;
+    inviteResult = null;
+    inviteCalendarId = null;
   }
 
   let composer = $state<{
@@ -569,8 +636,37 @@
         searchHits = searchHits.map(patch);
         void refreshFolders();
       }
+      void loadInvite(summary.id);
     } catch (err) {
       error = errorText(err);
+    }
+  }
+
+  async function loadInvite(messageId: number) {
+    inviteRaw = null;
+    inviteResult = null;
+    inviteCalendarId = calendars[0]?.id ?? null;
+    try {
+      inviteRaw = await backend.messageInvite(messageId);
+    } catch {
+      inviteRaw = null;
+    }
+  }
+
+  async function addInvite() {
+    const message = selected;
+    if (!message) return;
+    const calendarId = inviteCalendarId ?? calendars[0]?.id ?? null;
+    if (calendarId === null) return;
+    addingInvite = true;
+    inviteResult = null;
+    try {
+      const event = await backend.importInvite(message.id, calendarId);
+      inviteResult = { text: `Added ${event.summary}.`, error: false };
+    } catch (err) {
+      inviteResult = { text: errorText(err), error: true };
+    } finally {
+      addingInvite = false;
     }
   }
 
@@ -634,7 +730,173 @@
       void selectMessage(summary);
     }
   }
+
+  async function openConversation(threadId: number) {
+    conversationLoading = true;
+    conversation = null;
+    error = null;
+    try {
+      const summaries = await backend.threadMessages(threadId);
+      const bodies = await Promise.all(summaries.map((summary) => backend.getMessage(summary.id)));
+      const items: ConversationItem[] = summaries.map((summary, index) => ({
+        summary: { ...summary, isRead: true },
+        body: bodies[index] ? { ...bodies[index], isRead: true } : null
+      }));
+      for (const summary of summaries) {
+        if (summary.isRead) continue;
+        try {
+          await backend.setRead(summary.id, true);
+        } catch {
+          // A failed read receipt should not block the conversation.
+        }
+      }
+      const readIds = new Set(summaries.map((summary) => summary.id));
+      const patch = (m: MessageSummary) => (readIds.has(m.id) ? { ...m, isRead: true } : m);
+      messages = messages.map(patch);
+      searchHits = searchHits.map(patch);
+      conversation = {
+        threadId,
+        items,
+        expanded: items.length > 0 ? [items[items.length - 1].summary.id] : []
+      };
+      void refreshFolders();
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      conversationLoading = false;
+    }
+  }
+
+  function toggleConversation(id: number) {
+    if (!conversation) return;
+    const expanded = conversation.expanded.includes(id)
+      ? conversation.expanded.filter((value) => value !== id)
+      : [...conversation.expanded, id];
+    conversation = { ...conversation, expanded };
+  }
+
+  function closeConversation() {
+    conversation = null;
+  }
+
+  async function saveAttachment(id: number) {
+    attachmentStatus = {
+      ...attachmentStatus,
+      [id]: { text: 'Saving…', error: false }
+    };
+    try {
+      await backend.saveAttachment(id);
+    } catch (err) {
+      attachmentStatus = {
+        ...attachmentStatus,
+        [id]: { text: errorText(err), error: true }
+      };
+    }
+  }
+
+  async function sendQueued() {
+    if (flushingQueued) return;
+    flushingQueued = true;
+    outboxError = null;
+    try {
+      await backend.flushOutbox();
+    } catch (err) {
+      outboxError = errorText(err);
+    } finally {
+      flushingQueued = false;
+    }
+  }
+
+  let offAttachment: (() => void) | undefined;
+  let offOutbox: (() => void) | undefined;
+  let offCalendar: (() => void) | undefined;
+
+  onMount(() => {
+    void backend
+      .pendingOutbox()
+      .then((count) => (queued = count))
+      .catch(() => {});
+    void backend
+      .listCalendars()
+      .then((list) => (calendars = list))
+      .catch(() => {});
+    void onAttachmentEvent((event) => {
+      attachmentStatus = {
+        ...attachmentStatus,
+        [event.id]: {
+          text: event.error ? event.error : (event.path ?? 'Saved.'),
+          error: event.error !== null
+        }
+      };
+    }).then((off) => (offAttachment = off));
+    void onOutboxEvent((event) => {
+      queued = event.pending;
+      outboxError = event.error;
+    }).then((off) => (offOutbox = off));
+    void onCalendarEvent((event) => {
+      if (event.error) inviteResult = { text: event.error, error: true };
+    }).then((off) => (offCalendar = off));
+  });
+
+  onDestroy(() => {
+    offAttachment?.();
+    offOutbox?.();
+    offCalendar?.();
+    if (searchTimer) clearTimeout(searchTimer);
+  });
 </script>
+
+{#snippet messageBody(body: MessageBody)}
+  {#if body.attachments.length > 0}
+    <div class="mb-4 flex flex-col gap-1.5">
+      {#each body.attachments as att (att.id)}
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
+          <span class="inline-flex items-center gap-1.5 rounded-md bg-muted/40 px-2.5 py-1.5 text-xs">
+            <Icon name="attach" size={13} />
+            <span class="max-w-48 truncate">{att.filename}</span>
+            <span class="text-muted-foreground">{attachmentSize(att.size)}</span>
+          </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            class="h-7 px-2 text-[11px]"
+            onclick={() => void saveAttachment(att.id)}
+          >
+            Save
+          </Button>
+          {#if attachmentStatus[att.id]}
+            <span
+              class={cn(
+                'min-w-0 flex-1 truncate text-[11px]',
+                attachmentStatus[att.id].error ? 'text-destructive' : 'text-muted-foreground'
+              )}
+            >
+              {attachmentStatus[att.id].text}
+            </span>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  {#if body.bodyHtml}
+    <!-- Sanitised in the Rust transport layer: no scripts, frames, forms, or remote images. -->
+    <div class="mail-html text-sm leading-relaxed text-foreground/90">
+      {@html body.bodyHtml}
+    </div>
+    <p class="mt-3 text-[11px] text-muted-foreground">
+      Rich text rendered from the HTML part · scripts, forms, and remote images removed.
+    </p>
+  {:else}
+    <div class="text-sm leading-relaxed text-foreground/90">
+      {#each textParagraphs(body.bodyText) as paragraph}
+        <p class="mb-3 whitespace-pre-wrap last:mb-0">{paragraph}</p>
+      {:else}
+        <p class="text-xs text-muted-foreground">This message is empty.</p>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
 
 <div class={cn('mail-grid', selected && 'has-selection')}>
   <Card class="list overflow-hidden bg-transparent shadow-none">
@@ -678,6 +940,24 @@
         <span class="hidden sm:inline">Compose</span>
       </Button>
     </div>
+
+    {#if queued > 0}
+      <div class="flex shrink-0 items-center gap-2 px-3.5 pb-1.5 text-[11px] text-muted-foreground">
+        <span class="font-medium">{queued} queued</span>
+        {#if outboxError}
+          <span class="min-w-0 flex-1 truncate text-destructive" role="alert">{outboxError}</span>
+        {/if}
+        <Button
+          variant="ghost"
+          size="sm"
+          class="ml-auto h-6 px-2 text-[11px]"
+          onclick={() => void sendQueued()}
+          disabled={flushingQueued}
+        >
+          {flushingQueued ? 'Sending…' : 'Send now'}
+        </Button>
+      </div>
+    {/if}
 
     <div class="flex shrink-0 items-center gap-2 px-3.5 py-2 text-[11px] text-muted-foreground">
       <span class="truncate font-medium">{searching ? 'Search results' : streamTitle}</span>
@@ -762,14 +1042,30 @@
                   {formatTime(m.date)}
                 </time>
               </div>
-              <p
-                class={cn(
-                  'mt-0.5 truncate text-[13px]',
-                  m.isRead ? 'text-foreground/80' : 'font-medium text-foreground'
-                )}
-              >
-                {m.subject || '(no subject)'}
-              </p>
+              <div class="mt-0.5 flex min-w-0 items-center gap-1.5">
+                <p
+                  class={cn(
+                    'min-w-0 truncate text-[13px]',
+                    m.isRead ? 'text-foreground/80' : 'font-medium text-foreground'
+                  )}
+                >
+                  {m.subject || '(no subject)'}
+                </p>
+                {#if threadCount(m) > 1}
+                  <button
+                    type="button"
+                    class="shrink-0 cursor-pointer rounded-full bg-muted/60 px-1.5 py-px text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      void openConversation(m.threadId ?? 0);
+                    }}
+                    aria-label={`Open conversation, ${threadCount(m)} messages`}
+                    title="Open conversation"
+                  >
+                    {threadCount(m)}
+                  </button>
+                {/if}
+              </div>
               <p class="mt-0.5 line-clamp-2 text-xs leading-snug text-muted-foreground">{m.snippet}</p>
             </div>
             <div class="flex shrink-0 flex-col items-end justify-between py-0.5">
@@ -801,7 +1097,18 @@
   </Card>
 
   <div class="reader flex min-h-0 min-w-0 flex-col gap-2">
-    {#if selected}
+    {#if conversation}
+      <div class="flex shrink-0 items-start gap-2 px-0.5">
+        <h2
+          class="font-display min-w-0 flex-1 text-xl leading-snug font-semibold tracking-tight text-balance"
+        >
+          {conversationSubject || '(no subject)'}
+        </h2>
+        <Button variant="ghost" size="sm" class="shrink-0" onclick={closeConversation}>
+          <Icon name="arrowLeft" size={15} /> Back
+        </Button>
+      </div>
+    {:else if selected}
       <div class="flex shrink-0 items-start gap-2 px-0.5">
         <h2
           class="font-display min-w-0 flex-1 text-xl leading-snug font-semibold tracking-tight text-balance"
@@ -817,10 +1124,104 @@
           ></span>
         {/if}
       </div>
+      {#if inviteRaw}
+        <div class="flex shrink-0 flex-wrap items-center gap-2 px-0.5 text-[11px] text-muted-foreground">
+          <span class="inline-flex min-w-0 items-center gap-1.5">
+            <Icon name="calendar" size={13} />
+            <span class="min-w-0 truncate font-medium text-foreground/90">
+              {inviteSummary ?? 'Meeting invitation'}
+            </span>
+          </span>
+          {#if calendars.length === 0}
+            <span class="min-w-0">No calendar yet — add one in Settings to save invitations.</span>
+          {:else}
+            <Select
+              class="w-40 shrink"
+              ariaLabel="Calendar"
+              value={String(inviteCalendarId ?? calendars[0].id)}
+              options={calendars.map((calendar) => ({
+                value: String(calendar.id),
+                label: calendar.name
+              }))}
+              onchange={(next) => (inviteCalendarId = Number(next))}
+              align="end"
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              class="h-7 px-2 text-[11px]"
+              onclick={() => void addInvite()}
+              disabled={addingInvite}
+            >
+              {addingInvite ? 'Adding…' : 'Add to calendar'}
+            </Button>
+          {/if}
+          {#if inviteResult}
+            <span
+              class={cn(
+                'min-w-0 flex-1 truncate',
+                inviteResult.error ? 'text-destructive' : 'text-muted-foreground'
+              )}
+              role={inviteResult.error ? 'alert' : undefined}
+            >
+              {inviteResult.text}
+            </span>
+          {/if}
+        </div>
+      {/if}
     {/if}
 
     <Card class="min-h-0 flex-1 overflow-hidden">
-      {#if selected}
+      {#if conversationLoading}
+        <p class="px-4 py-8 text-center text-xs text-muted-foreground">Loading conversation…</p>
+      {:else if conversation}
+        <div class="scroll-area min-h-0 flex-1 px-4 py-4">
+          <ol class="space-y-3">
+            {#each conversation.items as item (item.summary.id)}
+              <li class="overflow-hidden rounded-lg border border-border/50">
+                <button
+                  type="button"
+                  class="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent/40"
+                  onclick={() => toggleConversation(item.summary.id)}
+                  aria-expanded={conversation.expanded.includes(item.summary.id)}
+                >
+                  <span
+                    class="flex size-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-white"
+                    style:background={avatarTint(item.summary.fromEmail ?? item.summary.subject)}
+                    aria-hidden="true"
+                  >
+                    {initials(item.summary.fromName, item.summary.fromEmail ?? '?')}
+                  </span>
+                  <span class="min-w-0 flex-1 truncate text-[13px] font-medium">
+                    {item.summary.fromName ?? item.summary.fromEmail ?? 'Unknown sender'}
+                  </span>
+                  <time
+                    class="shrink-0 text-[11px] text-muted-foreground"
+                    datetime={new Date(item.summary.date * 1000).toISOString()}
+                  >
+                    {formatTime(item.summary.date)}
+                  </time>
+                  <Icon
+                    name={conversation.expanded.includes(item.summary.id)
+                      ? 'chevronDown'
+                      : 'chevronRight'}
+                    size={14}
+                  />
+                </button>
+                {#if conversation.expanded.includes(item.summary.id)}
+                  <div class="border-t border-border/50 px-3 py-3">
+                    {#if item.body}
+                      {@render messageBody(item.body)}
+                    {:else}
+                      <p class="text-xs text-muted-foreground">This message could not be loaded.</p>
+                    {/if}
+                  </div>
+                {/if}
+              </li>
+            {/each}
+          </ol>
+        </div>
+      {:else if selected}
         <div class="flex shrink-0 items-center gap-2 px-4 pt-3">
           <span class="w-10 shrink-0 text-[11px] text-muted-foreground">From</span>
           <span
@@ -995,35 +1396,7 @@
         <div class="h-px shrink-0 bg-border/60"></div>
 
         <div class="scroll-area min-h-0 flex-1 px-4 py-4">
-          {#if selected.attachments.length > 0}
-            <div class="mb-4 flex flex-wrap gap-2">
-              {#each selected.attachments as att (att.id)}
-                <span class="inline-flex items-center gap-1.5 rounded-md bg-muted/40 px-2.5 py-1.5 text-xs">
-                  <Icon name="attach" size={13} />
-                  <span class="max-w-48 truncate">{att.filename}</span>
-                  <span class="text-muted-foreground">{formatBytes(att.size)}</span>
-                </span>
-              {/each}
-            </div>
-          {/if}
-
-          {#if selected.bodyHtml}
-            <!-- Sanitised in the Rust transport layer: no scripts, frames, forms, or remote images. -->
-            <div class="mail-html text-sm leading-relaxed text-foreground/90">
-              {@html selected.bodyHtml}
-            </div>
-            <p class="mt-3 text-[11px] text-muted-foreground">
-              Rich text rendered from the HTML part · scripts, forms, and remote images removed.
-            </p>
-          {:else if paragraphs.length > 0}
-            <div class="text-sm leading-relaxed text-foreground/90">
-              {#each paragraphs as paragraph}
-                <p class="mb-3 whitespace-pre-wrap last:mb-0">{paragraph}</p>
-              {/each}
-            </div>
-          {:else}
-            <p class="text-xs text-muted-foreground">This message is empty.</p>
-          {/if}
+          {@render messageBody(selected)}
         </div>
       {:else}
       <div class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">

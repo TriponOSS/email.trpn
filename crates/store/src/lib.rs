@@ -1266,6 +1266,8 @@ fn fts_query(query: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use trpn_core::CalendarEventInput;
+
     use super::*;
 
     fn seed_message(store: &Store, folder_id: i64) -> i64 {

@@ -177,6 +177,14 @@ export interface ConnectCalendarInput {
   password: string;
 }
 
+export interface OAuthStartInput {
+  /** Existing account to sign in for; a new account is created when this is null. */
+  accountId: number | null;
+  provider: string;
+  email: string;
+  displayName: string | null;
+}
+
 export interface AppInfo {
   name: string;
   version: string;

@@ -291,6 +291,13 @@ export function createBrowserBackend(): Backend {
     messageInvite: async () => null,
     importInvite: async () => {
       throw new Error(NO_STORE);
+    },
+    startOAuth: async () => {
+      throw new Error(NO_STORE);
+    },
+    oauthStatus: async () => false,
+    clearOAuth: async () => {
+      throw new Error(NO_STORE);
     }
   };
 }

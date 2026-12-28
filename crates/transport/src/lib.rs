@@ -1,11 +1,52 @@
 pub mod caldav;
 pub mod ics;
+pub mod oauth;
 
 use mail_parser::MimeHeaders;
 use serde::{Deserialize, Serialize};
 
 use trpn_core::{Account, CalendarEventInput, CalendarSource, FolderRole};
 use trpn_store::{NewAttachment, NewMessage, Store, StoreError};
+
+/// How an account authenticates: a password (or app password), or an OAuth2 access token.
+#[derive(Debug, Clone, Copy)]
+pub enum Credential<'a> {
+    Password(&'a str),
+    OAuthToken(&'a str),
+}
+
+/// SASL XOAUTH2 response: `user=<address>^Aauth=Bearer <token>^A^A`.
+struct XOAuth2<'a> {
+    user: &'a str,
+    token: &'a str,
+}
+
+impl imap::Authenticator for XOAuth2<'_> {
+    type Response = String;
+
+    fn process(&self, _challenge: &[u8]) -> Self::Response {
+        format!(
+            "user={}\u{1}auth=Bearer {}\u{1}\u{1}",
+            self.user, self.token
+        )
+    }
+}
+
+/// Log in to an already connected client, by password or by OAuth2 token.
+fn login_session(
+    client: &mut imap::Client<native_tls::TlsStream<std::net::TcpStream>>,
+    login: &str,
+    credential: Credential<'_>,
+) -> Result<Session, MailError> {
+    match credential {
+        Credential::Password(password) => client
+            .login(login, password)
+            .map_err(|error| imap_err(error.0)),
+        Credential::OAuthToken(token) => client
+            .authenticate("XOAUTH2", XOAuth2 { user: login, token })
+            .map_err(imap_err),
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum MailError {
@@ -199,8 +240,8 @@ fn imap_err<E: std::fmt::Display>(err: E) -> MailError {
 
 type Session = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
 
-/// Open a TLS IMAP session for an account, logging in with its stored credential.
-fn open_session(account: &Account, password: &str) -> Result<Session, MailError> {
+/// Open a TLS IMAP session for an account, logging in with the credential given.
+fn open_session(account: &Account, credential: Credential<'_>) -> Result<Session, MailError> {
     let host = account
         .imap_host
         .clone()
@@ -212,10 +253,8 @@ fn open_session(account: &Account, password: &str) -> Result<Session, MailError>
         .unwrap_or_else(|| account.email.clone());
 
     let tls = native_tls::TlsConnector::builder().build()?;
-    let client = imap::connect((host.as_str(), port), host.as_str(), &tls).map_err(imap_err)?;
-    client
-        .login(login.as_str(), password)
-        .map_err(|error| imap_err(error.0))
+    let mut client = imap::connect((host.as_str(), port), host.as_str(), &tls).map_err(imap_err)?;
+    login_session(&mut client, &login, credential)
 }
 
 fn uid_set(uid: u32) -> String {
@@ -231,9 +270,9 @@ const FLAG_REFRESH: i64 = 40;
 pub fn sync_account(
     store: &Store,
     account: &Account,
-    password: &str,
+    credential: Credential<'_>,
 ) -> Result<SyncReport, MailError> {
-    let mut session = open_session(account, password)?;
+    let mut session = open_session(account, credential)?;
     let mut report = SyncReport::default();
 
     let mailboxes = session.list(None, Some("*")).map_err(imap_err)?;
@@ -549,12 +588,12 @@ fn refresh_flags(session: &mut Session, store: &Store, folder_id: i64) -> Result
 /// Uses IMAP MOVE (RFC 6851) where the server advertises it, and copy-then-expunge otherwise.
 pub fn move_message(
     account: &Account,
-    password: &str,
+    credential: Credential<'_>,
     mailbox: &str,
     uid: u32,
     target_mailbox: &str,
 ) -> Result<(), MailError> {
-    let mut session = open_session(account, password)?;
+    let mut session = open_session(account, credential)?;
     session.select(mailbox).map_err(imap_err)?;
     if session.uid_mv(uid_set(uid), target_mailbox).is_ok() {
         session.logout().map_err(imap_err)?;
@@ -574,11 +613,11 @@ pub fn move_message(
 /// Permanently remove one message from the server.
 pub fn delete_message(
     account: &Account,
-    password: &str,
+    credential: Credential<'_>,
     mailbox: &str,
     uid: u32,
 ) -> Result<(), MailError> {
-    let mut session = open_session(account, password)?;
+    let mut session = open_session(account, credential)?;
     session.select(mailbox).map_err(imap_err)?;
     session
         .uid_store(uid_set(uid), "+FLAGS (\\Deleted)")
@@ -596,13 +635,13 @@ pub fn delete_message(
 /// The copy is appended `\Seen`, so a Sent copy does not surface as unread anywhere else.
 pub fn append_message(
     account: &Account,
-    password: &str,
+    credential: Credential<'_>,
     mailbox: &str,
     raw: &[u8],
 ) -> Result<(), MailError> {
     use imap::types::Flag;
 
-    let mut session = open_session(account, password)?;
+    let mut session = open_session(account, credential)?;
     let flags = [Flag::Seen];
     if session.append_with_flags(mailbox, raw, &flags).is_err() {
         session.create(mailbox).map_err(imap_err)?;
@@ -617,11 +656,11 @@ pub fn append_message(
 /// Download the complete RFC822 message behind one UID.
 pub fn fetch_raw(
     account: &Account,
-    password: &str,
+    credential: Credential<'_>,
     mailbox: &str,
     uid: u32,
 ) -> Result<Vec<u8>, MailError> {
-    let mut session = open_session(account, password)?;
+    let mut session = open_session(account, credential)?;
     session.select(mailbox).map_err(imap_err)?;
     let fetches = session
         .uid_fetch(uid_set(uid), "(UID RFC822)")
@@ -653,13 +692,11 @@ pub fn check_login(
     host: &str,
     port: u16,
     username: &str,
-    password: &str,
+    credential: Credential<'_>,
 ) -> Result<usize, MailError> {
     let tls = native_tls::TlsConnector::builder().build()?;
-    let client = imap::connect((host, port), host, &tls).map_err(imap_err)?;
-    let mut session = client
-        .login(username, password)
-        .map_err(|e| imap_err(e.0))?;
+    let mut client = imap::connect((host, port), host, &tls).map_err(imap_err)?;
+    let mut session = login_session(&mut client, username, credential)?;
     let mailboxes = session.list(None, Some("*")).map_err(imap_err)?;
     let count = mailboxes.len();
     session.logout().map_err(imap_err)?;
@@ -669,13 +706,13 @@ pub fn check_login(
 /// Push local flag changes for one message back to the server (best effort).
 pub fn set_flags(
     account: &Account,
-    password: &str,
+    credential: Credential<'_>,
     mailbox: &str,
     uid: u32,
     seen: bool,
     flagged: bool,
 ) -> Result<(), MailError> {
-    let mut session = open_session(account, password)?;
+    let mut session = open_session(account, credential)?;
     session.select(mailbox).map_err(imap_err)?;
 
     let uid_set = uid.to_string();
@@ -758,9 +795,9 @@ pub fn message_bytes(message: &lettre::Message) -> Vec<u8> {
 /// SMTP submission transport for an account: implicit TLS on 465, STARTTLS everywhere else.
 fn smtp_transport(
     account: &Account,
-    password: &str,
+    credential: Credential<'_>,
 ) -> Result<lettre::transport::smtp::SmtpTransport, MailError> {
-    use lettre::transport::smtp::authentication::Credentials;
+    use lettre::transport::smtp::authentication::{Credentials, Mechanism};
     use lettre::transport::smtp::client::{Tls, TlsParameters};
     use lettre::transport::smtp::SmtpTransport;
 
@@ -781,29 +818,39 @@ fn smtp_transport(
     } else {
         Tls::Required(tls_parameters)
     };
+    let credentials = match credential {
+        Credential::Password(password) => Credentials::new(login, password.to_string()),
+        Credential::OAuthToken(token) => {
+            Credentials::new(login, token.to_string()).authentication_mechanism(Mechanism::Xoauth2)
+        }
+    };
     Ok(SmtpTransport::builder_dangerous(host)
         .port(port)
         .tls(tls)
-        .credentials(Credentials::new(login, password.to_string()))
+        .credentials(credentials)
         .build())
 }
 
 /// Hand a built message to SMTP submission.
 pub fn send_message(
     account: &Account,
-    password: &str,
+    credential: Credential<'_>,
     message: &lettre::Message,
 ) -> Result<(), MailError> {
     use lettre::Transport;
 
-    smtp_transport(account, password)?
+    smtp_transport(account, credential)?
         .send(message)
         .map_err(|err| MailError::Config(err.to_string()))?;
     Ok(())
 }
 
 /// Deliver a raw RFC822 message that was queued earlier, rebuilding its envelope from the headers.
-pub fn send_raw_message(account: &Account, password: &str, raw: &[u8]) -> Result<(), MailError> {
+pub fn send_raw_message(
+    account: &Account,
+    credential: Credential<'_>,
+    raw: &[u8],
+) -> Result<(), MailError> {
     use lettre::address::{Address, Envelope};
     use lettre::Transport;
 
@@ -833,9 +880,9 @@ pub fn send_raw_message(account: &Account, password: &str, raw: &[u8]) -> Result
             }
         }
     }
-    let envelope =
-        Envelope::new(Some(from), recipients).map_err(|err| MailError::Config(err.to_string()))?;
-    smtp_transport(account, password)?
+    let envelope = Envelope::new(Some(from), recipients)
+        .map_err(|err| MailError::Config(err.to_string()))?;
+    smtp_transport(account, credential)?
         .send_raw(&envelope, raw)
         .map_err(|err| MailError::Config(err.to_string()))?;
     Ok(())

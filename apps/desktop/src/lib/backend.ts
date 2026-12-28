@@ -18,6 +18,7 @@ import type {
   Note,
   NoteInput,
   MailSort,
+  OAuthStartInput,
   ProviderPreset,
   Rule,
   RuleInput,
@@ -99,12 +100,25 @@ export interface CalendarSyncEvent {
   error: string | null;
 }
 
+export interface OAuthSignInEvent {
+  accountId: number | null;
+  provider: string;
+  email: string | null;
+  error: string | null;
+}
+
+/** Setting key holding a provider's OAuth client ID, e.g. `oauth.google.clientId`. */
+export function oauthClientSetting(provider: string): string {
+  return `oauth.${provider}.clientId`;
+}
+
 const SYNC_EVENT = 'trpn://sync';
 const SEND_EVENT = 'trpn://send';
 const CHECK_EVENT = 'trpn://check';
 const ATTACHMENT_EVENT = 'trpn://attachment';
 const OUTBOX_EVENT = 'trpn://outbox';
 const CALENDAR_EVENT = 'trpn://calendar';
+const OAUTH_EVENT = 'trpn://oauth';
 
 export interface Backend {
   appInfo(): Promise<AppInfo>;
@@ -186,6 +200,12 @@ export interface Backend {
   messageInvite(messageId: number): Promise<string | null>;
   /** Add a message's invitation to a calendar. */
   importInvite(messageId: number, calendarId: number): Promise<CalendarEvent>;
+  /** Open the provider's sign-in page; the result arrives through `onOAuthEvent`. */
+  startOAuth(input: OAuthStartInput): Promise<void>;
+  /** True when an account has an OAuth sign-in stored in the keyring. */
+  oauthStatus(accountId: number): Promise<boolean>;
+  /** Forget an account's OAuth sign-in. */
+  clearOAuth(accountId: number): Promise<void>;
 }
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -252,7 +272,10 @@ const tauriBackend: Backend = {
   deleteEvent: (id) => invoke<void>('delete_event', { id }),
   messageInvite: (messageId) => invoke<string | null>('message_invite', { id: messageId }),
   importInvite: (messageId, calendarId) =>
-    invoke<CalendarEvent>('import_invite', { input: { messageId, calendarId } })
+    invoke<CalendarEvent>('import_invite', { input: { messageId, calendarId } }),
+  startOAuth: (input) => invoke<void>('start_oauth', { input }),
+  oauthStatus: (accountId) => invoke<boolean>('oauth_status', { accountId }),
+  clearOAuth: (accountId) => invoke<void>('clear_oauth', { accountId })
 };
 
 export const backend: Backend = isTauri ? tauriBackend : createBrowserBackend();
@@ -301,4 +324,12 @@ export async function onCalendarEvent(
 ): Promise<() => void> {
   if (!isTauri) return () => {};
   return listen<CalendarSyncEvent>(CALENDAR_EVENT, (event) => handler(event.payload));
+}
+
+/** Subscribe to provider sign-in results. A no-op outside Tauri. */
+export async function onOAuthEvent(
+  handler: (event: OAuthSignInEvent) => void
+): Promise<() => void> {
+  if (!isTauri) return () => {};
+  return listen<OAuthSignInEvent>(OAUTH_EVENT, (event) => handler(event.payload));
 }

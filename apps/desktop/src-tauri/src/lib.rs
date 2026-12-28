@@ -1,3 +1,4 @@
+use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,6 +20,12 @@ const CHECK_EVENT: &str = "trpn://check";
 const ATTACHMENT_EVENT: &str = "trpn://attachment";
 const OUTBOX_EVENT: &str = "trpn://outbox";
 const CALENDAR_EVENT: &str = "trpn://calendar";
+const OAUTH_EVENT: &str = "trpn://oauth";
+
+/// Setting holding a provider's OAuth client ID, e.g. `oauth.google.clientId`.
+fn oauth_client_setting(provider: &str) -> String {
+    format!("oauth.{provider}.clientId")
+}
 
 /// How often the background worker looks for queued mail and due sync passes.
 const WORKER_TICK_SECONDS: u64 = 45;
@@ -120,6 +127,40 @@ struct ImportInviteInput {
     calendar_id: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OAuthEvent {
+    account_id: Option<i64>,
+    provider: String,
+    email: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OAuthStartInput {
+    /// Existing account to sign in for; a new account is created when this is absent.
+    account_id: Option<i64>,
+    provider: String,
+    email: String,
+    display_name: Option<String>,
+}
+
+/// Credential material for an account: an OAuth2 token when it has one, else a password.
+enum AccountSecret {
+    Password(String),
+    Token(String),
+}
+
+impl AccountSecret {
+    fn credential(&self) -> trpn_transport::Credential<'_> {
+        match self {
+            AccountSecret::Password(value) => trpn_transport::Credential::Password(value),
+            AccountSecret::Token(value) => trpn_transport::Credential::OAuthToken(value),
+        }
+    }
+}
+
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
@@ -164,6 +205,199 @@ fn stored_calendar_password(account_id: i64) -> Result<Option<String>, String> {
     }
 }
 
+fn oauth_keyring_entry(account_id: i64) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, &format!("oauth-{account_id}")).map_err(err)
+}
+
+/// OAuth tokens stored for an account, when it was signed in with a provider.
+fn stored_tokens(account_id: i64) -> Result<Option<trpn_transport::oauth::OAuthTokens>, String> {
+    match oauth_keyring_entry(account_id)?.get_password() {
+        Ok(raw) => serde_json::from_str(&raw)
+            .map(Some)
+            .map_err(|_| "the stored sign-in for this account is unreadable; sign in again".to_string()),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn store_tokens(
+    account_id: i64,
+    tokens: &trpn_transport::oauth::OAuthTokens,
+) -> Result<(), String> {
+    let raw = serde_json::to_string(tokens).map_err(err)?;
+    oauth_keyring_entry(account_id)?
+        .set_password(&raw)
+        .map_err(err)
+}
+
+fn clear_tokens(account_id: i64) -> Result<(), String> {
+    match oauth_keyring_entry(account_id)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// A usable secret for an account, refreshing an expiring OAuth token first.
+fn account_secret(state: &AppState, account: &Account) -> Result<Option<AccountSecret>, String> {
+    let Some(tokens) = stored_tokens(account.id)? else {
+        return Ok(stored_password(account.id)?.map(AccountSecret::Password));
+    };
+    if !tokens.needs_refresh(now_ts()) {
+        return Ok(Some(AccountSecret::Token(tokens.access_token)));
+    }
+    let Some(refresh_token) = tokens.refresh_token.as_deref() else {
+        return Err(format!(
+            "the sign-in for {} has expired; sign in again",
+            account.email
+        ));
+    };
+    let provider = trpn_transport::oauth::provider(&account.provider)
+        .ok_or_else(|| format!("{} does not use OAuth2 sign-in", account.provider))?;
+    let client_id = oauth_client_id(state, &account.provider)?;
+    let fresh = trpn_transport::oauth::refresh(provider, &client_id, refresh_token).map_err(err)?;
+    store_tokens(account.id, &fresh)?;
+    Ok(Some(AccountSecret::Token(fresh.access_token)))
+}
+
+/// A provider's OAuth client ID, from the settings the user saved.
+fn oauth_client_id(state: &AppState, provider: &str) -> Result<String, String> {
+    let store = state.store.lock().map_err(err)?;
+    store
+        .setting(&oauth_client_setting(provider))
+        .map_err(err)?
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("add a {provider} OAuth client ID in Settings first"))
+}
+
+/// Create an account from a provider preset, with its servers and default folders.
+fn register_account(
+    store: &Store,
+    email: &str,
+    display_name: &str,
+    provider_id: &str,
+) -> Result<Account, String> {
+    let preset =
+        provider_by_id(provider_id).ok_or_else(|| format!("unknown provider: {provider_id}"))?;
+    let account = store
+        .add_account(email, display_name, &preset.id, &preset.kind, None)
+        .map_err(err)?;
+    store
+        .set_account_servers(
+            account.id,
+            preset.imap_host.as_deref(),
+            preset.imap_port.map(i64::from),
+            preset.smtp_host.as_deref(),
+            preset.smtp_port.map(i64::from),
+            None,
+        )
+        .map_err(err)?;
+    for (name, role) in [
+        ("Inbox", FolderRole::Inbox),
+        ("Sent", FolderRole::Sent),
+        ("Drafts", FolderRole::Drafts),
+        ("Trash", FolderRole::Trash),
+    ] {
+        store.add_folder(account.id, name, &role).map_err(err)?;
+    }
+    store
+        .account(account.id)
+        .map_err(err)?
+        .ok_or_else(|| "the account could not be read back".to_string())
+}
+
+/// The account an OAuth sign-in belongs to: an existing one, or a new one for the address.
+fn ensure_oauth_account(
+    state: &AppState,
+    provider_id: &str,
+    email: &str,
+    display_name: Option<&str>,
+    account_id: Option<i64>,
+) -> Result<Account, String> {
+    let store = state.store.lock().map_err(err)?;
+    if let Some(id) = account_id {
+        return store
+            .account(id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown account {id}"));
+    }
+    if let Some(existing) = store
+        .accounts()
+        .map_err(err)?
+        .into_iter()
+        .find(|account| account.email.eq_ignore_ascii_case(email))
+    {
+        return Ok(existing);
+    }
+    let name = display_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| email.split('@').next().unwrap_or(email));
+    register_account(&store, email, name, provider_id)
+}
+
+/// Hand a URL to the desktop's default browser.
+fn open_in_browser(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let mut command = std::process::Command::new("xdg-open");
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = std::process::Command::new("rundll32");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    return Err("opening a browser is not supported on this platform".to_string());
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    command
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("could not open a browser: {error}"))
+}
+
+/// Wait for the provider's redirect on the loopback listener and return the authorization code.
+fn await_redirect(listener: &std::net::TcpListener, expected_state: &str) -> Result<String, String> {
+    let (mut stream, _) = listener.accept().map_err(err)?;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(300)))
+        .map_err(err)?;
+    let mut buffer = [0u8; 4096];
+    let read = stream.read(&mut buffer).map_err(err)?;
+    let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+    let target = request
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or("/")
+        .to_string();
+    let redirect = trpn_transport::oauth::parse_redirect(&target);
+
+    let body = "<!doctype html><meta charset=\"utf-8\"><title>trpn.mail</title>\
+                <p style=\"font:14px system-ui;padding:2rem\">Sign-in finished. You can close this tab and return to trpn.mail.";
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+
+    if let Some(error) = redirect.error {
+        return Err(format!("the provider refused the sign-in: {error}"));
+    }
+    if redirect.state.as_deref() != Some(expected_state) {
+        return Err("the sign-in redirect did not match this request".to_string());
+    }
+    redirect
+        .code
+        .ok_or_else(|| "the sign-in redirect carried no authorization code".to_string())
+}
+
 fn stored_password(account_id: i64) -> Result<Option<String>, String> {
     match keyring_entry(account_id)?.get_password() {
         Ok(password) => Ok(Some(password)),
@@ -206,7 +440,8 @@ fn list_accounts(state: State<'_, AppState>) -> Result<Vec<Account>, String> {
         store.accounts().map_err(err)?
     };
     for account in &mut accounts {
-        account.has_password = stored_password(account.id)?.is_some();
+        account.has_password =
+            stored_password(account.id)?.is_some() || stored_tokens(account.id)?.is_some();
     }
     Ok(accounts)
 }
@@ -226,15 +461,18 @@ fn set_account_password(
     }
     keyring_entry(account_id)?
         .set_password(&password)
-        .map_err(err)
+        .map_err(err)?;
+    // A password replaces any earlier OAuth sign-in for this account.
+    clear_tokens(account_id)
 }
 
 #[tauri::command]
 fn clear_account_password(account_id: i64) -> Result<(), String> {
     match keyring_entry(account_id)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(err) => Err(err.to_string()),
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(err) => return Err(err.to_string()),
     }
+    clear_tokens(account_id)
 }
 
 #[tauri::command]
@@ -382,11 +620,12 @@ fn push_flags(state: &AppState, message_id: i64, seen: bool, flagged: bool) {
     let Some((account, mailbox, uid)) = server_target(state, message_id) else {
         return;
     };
+    let Ok(Some(secret)) = account_secret(state, &account) else {
+        return;
+    };
     std::thread::spawn(move || {
-        let Ok(Some(password)) = stored_password(account.id) else {
-            return;
-        };
-        let _ = trpn_transport::set_flags(&account, &password, &mailbox, uid, seen, flagged);
+        let _ =
+            trpn_transport::set_flags(&account, secret.credential(), &mailbox, uid, seen, flagged);
     });
 }
 
@@ -395,22 +634,28 @@ fn push_delete(state: &AppState, message_id: i64) {
     let Some((account, mailbox, uid)) = server_target(state, message_id) else {
         return;
     };
+    let Ok(Some(secret)) = account_secret(state, &account) else {
+        return;
+    };
     std::thread::spawn(move || {
-        let Ok(Some(password)) = stored_password(account.id) else {
-            return;
-        };
-        let _ = trpn_transport::delete_message(&account, &password, &mailbox, uid);
+        let _ = trpn_transport::delete_message(&account, secret.credential(), &mailbox, uid);
     });
 }
 
 /// Best-effort push of a move to the server that owns the message.
-fn push_move_from(origin: (Account, String, u32), target_mailbox: String) {
+fn push_move_from(state: &AppState, origin: (Account, String, u32), target_mailbox: String) {
     let (account, source, uid) = origin;
+    let Ok(Some(secret)) = account_secret(state, &account) else {
+        return;
+    };
     std::thread::spawn(move || {
-        let Ok(Some(password)) = stored_password(account.id) else {
-            return;
-        };
-        let _ = trpn_transport::move_message(&account, &password, &source, uid, &target_mailbox);
+        let _ = trpn_transport::move_message(
+            &account,
+            secret.credential(),
+            &source,
+            uid,
+            &target_mailbox,
+        );
     });
 }
 
@@ -437,8 +682,12 @@ fn deliver_message(
     subject: &str,
     body: &str,
 ) -> Result<(), String> {
-    let password = stored_password(account.id)?
-        .ok_or_else(|| format!("no password stored for {}", account.email))?;
+    let state = AppState {
+        store: Arc::clone(store),
+    };
+    let secret = account_secret(&state, account)?
+        .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
+    let credential = secret.credential();
     let outgoing = trpn_transport::OutgoingMessage {
         from_name: &account.display_name,
         to,
@@ -448,7 +697,7 @@ fn deliver_message(
     };
     let built = trpn_transport::build_message(account, &outgoing).map_err(err)?;
 
-    if let Err(error) = trpn_transport::send_message(account, &password, &built) {
+    if let Err(error) = trpn_transport::send_message(account, credential, &built) {
         let raw = trpn_transport::message_bytes(&built);
         let retry_at = now_ts() + outbox_backoff(0);
         let store = store.lock().map_err(err)?;
@@ -482,7 +731,7 @@ fn deliver_message(
         };
         if let Some(mailbox) = mailbox {
             let raw = trpn_transport::message_bytes(&built);
-            let _ = trpn_transport::append_message(account, &password, &mailbox, &raw);
+            let _ = trpn_transport::append_message(account, credential, &mailbox, &raw);
         }
     }
     Ok(())
@@ -560,7 +809,7 @@ fn move_message(id: i64, role: String, state: State<'_, AppState>) -> Result<(),
     };
     if let (Some(origin), Some(target_mailbox)) = (origin, target_mailbox) {
         if origin.1 != target_mailbox {
-            push_move_from(origin, target_mailbox);
+            push_move_from(&state, origin, target_mailbox);
         }
     }
     Ok(())
@@ -599,10 +848,13 @@ fn start_sync_for(
         let app = app.clone();
         std::thread::spawn(move || {
             let outcome = (|| -> Result<trpn_transport::SyncReport, String> {
-                let password = stored_password(account.id)?
-                    .ok_or_else(|| format!("no password stored for {}", account.email))?;
+                let state = AppState {
+                    store: Arc::clone(&store),
+                };
+                let secret = account_secret(&state, &account)?
+                    .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
                 let store = store.lock().map_err(err)?;
-                trpn_transport::sync_account(&store, &account, &password).map_err(err)
+                trpn_transport::sync_account(&store, &account, secret.credential()).map_err(err)
             })();
             let payload = match outcome {
                 Ok(report) => SyncEvent {
@@ -712,10 +964,7 @@ fn list_events(state: State<'_, AppState>) -> Result<Vec<CalendarEvent>, String>
 }
 
 /// Account, collection URL and login for one CalDAV connection.
-fn calendar_connection(
-    store: &Store,
-    account_id: i64,
-) -> Result<(Account, String, String), String> {
+fn calendar_connection(store: &Store, account_id: i64) -> Result<(Account, String, String), String> {
     let account = store
         .account(account_id)
         .map_err(err)?
@@ -754,13 +1003,7 @@ fn sync_calendars_for(
 }
 
 /// Upload or remove one event on its CalDAV collection, off the UI thread.
-fn spawn_calendar_write(
-    state: &AppState,
-    app: &AppHandle,
-    calendar_id: i64,
-    event_id: i64,
-    delete: bool,
-) {
+fn spawn_calendar_write(state: &AppState, app: &AppHandle, calendar_id: i64, event_id: i64, delete: bool) {
     let store = Arc::clone(&state.store);
     let app = app.clone();
     std::thread::spawn(move || {
@@ -783,10 +1026,8 @@ fn spawn_calendar_write(
             let username = source.username.clone().unwrap_or_default();
             let store = store.lock().map_err(err)?;
             if delete {
-                trpn_transport::delete_calendar_event(
-                    &store, &source, &username, &password, event_id,
-                )
-                .map_err(err)
+                trpn_transport::delete_calendar_event(&store, &source, &username, &password, event_id)
+                    .map_err(err)
             } else {
                 trpn_transport::push_calendar_event(&store, &source, &username, &password, event_id)
                     .map_err(err)
@@ -969,10 +1210,7 @@ fn save_event(
 fn delete_event(id: i64, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let calendar_id = {
         let store = state.store.lock().map_err(err)?;
-        let calendar_id = store
-            .stored_event(id)
-            .map_err(err)?
-            .map(|event| event.calendar_id);
+        let calendar_id = store.stored_event(id).map_err(err)?.map(|event| event.calendar_id);
         store.delete_event(id).map_err(err)?;
         calendar_id
     };
@@ -1024,6 +1262,92 @@ fn import_invite(
     };
     spawn_calendar_write(state.inner(), &app, event.calendar_id, event.id, false);
     Ok(event)
+}
+
+/// Sign in to a provider in the user's browser, then keep the tokens in the OS keyring.
+///
+/// The app owns the browser step and a loopback redirect on an ephemeral port; the result
+/// arrives as `trpn://oauth`.
+#[tauri::command]
+fn start_oauth(
+    input: OAuthStartInput,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let provider = trpn_transport::oauth::provider(&input.provider)
+        .ok_or_else(|| format!("{} does not use OAuth2 sign-in", input.provider))?;
+    let email = input.email.trim().to_string();
+    if !email.contains('@') {
+        return Err("enter the address you are signing in with".to_string());
+    }
+    let client_id = oauth_client_id(state.inner(), &input.provider)?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(err)?;
+    let port = listener.local_addr().map_err(err)?.port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/");
+    let pkce = trpn_transport::oauth::Pkce::generate().map_err(err)?;
+    let expected_state = trpn_transport::oauth::random_state().map_err(err)?;
+    let url = trpn_transport::oauth::authorization_url(
+        provider,
+        &client_id,
+        &redirect_uri,
+        &expected_state,
+        &pkce.challenge,
+    );
+    open_in_browser(&url)?;
+
+    let store = Arc::clone(&state.store);
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let outcome = (|| -> Result<(i64, String), String> {
+            let code = await_redirect(&listener, &expected_state)?;
+            let tokens = trpn_transport::oauth::exchange_code(
+                provider,
+                &client_id,
+                &code,
+                &pkce.verifier,
+                &redirect_uri,
+            )
+            .map_err(err)?;
+            let state = AppState { store };
+            let account = ensure_oauth_account(
+                &state,
+                &input.provider,
+                &email,
+                input.display_name.as_deref(),
+                input.account_id,
+            )?;
+            store_tokens(account.id, &tokens)?;
+            Ok((account.id, account.email))
+        })();
+        let payload = match outcome {
+            Ok((account_id, email)) => OAuthEvent {
+                account_id: Some(account_id),
+                provider: input.provider.clone(),
+                email: Some(email),
+                error: None,
+            },
+            Err(error) => OAuthEvent {
+                account_id: None,
+                provider: input.provider.clone(),
+                email: None,
+                error: Some(error),
+            },
+        };
+        let _ = handle.emit(OAUTH_EVENT, payload);
+    });
+    Ok(())
+}
+
+/// True when an account has an OAuth sign-in stored in the keyring.
+#[tauri::command]
+fn oauth_status(account_id: i64) -> Result<bool, String> {
+    Ok(stored_tokens(account_id)?.is_some())
+}
+
+/// Forget an account's OAuth sign-in.
+#[tauri::command]
+fn clear_oauth(account_id: i64) -> Result<(), String> {
+    clear_tokens(account_id)
 }
 
 #[tauri::command]
@@ -1195,9 +1519,12 @@ fn save_attachment(
             }
             let mailbox = mailbox.ok_or_else(|| "this message has no server folder".to_string())?;
             let uid = uid.ok_or_else(|| "this message has no server UID".to_string())?;
-            let password = stored_password(account.id)?
-                .ok_or_else(|| format!("no password stored for {}", account.email))?;
-            let raw = trpn_transport::fetch_raw(&account, &password, &mailbox, uid as u32)
+            let state = AppState {
+                store: Arc::clone(&store),
+            };
+            let secret = account_secret(&state, &account)?
+                .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
+            let raw = trpn_transport::fetch_raw(&account, secret.credential(), &mailbox, uid as u32)
                 .map_err(err)?;
             let (_, bytes) =
                 trpn_transport::extract_attachment(&raw, &meta.filename).ok_or_else(|| {
@@ -1278,9 +1605,10 @@ fn flush_outbox(state: &AppState, app: &AppHandle) {
                     .map_err(err)?
                     .ok_or_else(|| format!("unknown account {}", item.account_id))?
             };
-            let password = stored_password(account.id)?
-                .ok_or_else(|| format!("no password stored for {}", account.email))?;
-            trpn_transport::send_raw_message(&account, &password, &item.raw_mime).map_err(err)?;
+            let secret = account_secret(state, &account)?
+                .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
+            trpn_transport::send_raw_message(&account, secret.credential(), &item.raw_mime)
+                .map_err(err)?;
             if account.imap_host.is_some() {
                 let mailbox = {
                     let store = state.store.lock().map_err(err)?;
@@ -1289,7 +1617,7 @@ fn flush_outbox(state: &AppState, app: &AppHandle) {
                 if let Some(mailbox) = mailbox {
                     let _ = trpn_transport::append_message(
                         &account,
-                        &password,
+                        secret.credential(),
                         &mailbox,
                         &item.raw_mime,
                     );
@@ -1438,6 +1766,9 @@ pub fn run() {
             save_contact,
             delete_contact,
             address_book,
+            start_oauth,
+            oauth_status,
+            clear_oauth,
             list_calendar_sources,
             remove_calendar,
             connect_calendar,
