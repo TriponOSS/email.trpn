@@ -2,8 +2,8 @@ use std::sync::Mutex;
 
 use tauri::{Manager, State};
 use trpn_core::{
-    provider_by_id, provider_presets, Account, AppInfo, CalendarEvent, CalendarInfo, Folder,
-    DraftInput, FolderRole, MessageBody, MessageSummary, Note, NoteInput, ProviderPreset,
+    provider_by_id, provider_presets, Account, AppInfo, CalendarEvent, CalendarInfo, DraftInput,
+    Folder, FolderRole, MessageBody, MessageSummary, Note, NoteInput, ProviderPreset,
 };
 use trpn_store::Store;
 

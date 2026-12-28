@@ -591,7 +591,10 @@ impl Store {
     }
 
     pub fn account(&self, id: i64) -> Result<Option<Account>, StoreError> {
-        Ok(self.accounts()?.into_iter().find(|account| account.id == id))
+        Ok(self
+            .accounts()?
+            .into_iter()
+            .find(|account| account.id == id))
     }
 
     /// Create or update a draft message in the account's Drafts folder.
