@@ -8,6 +8,7 @@ ammonia = "4"
 base64 = "0.22"
 chrono = "0.4"
 chrono-tz = "0.10"
+getrandom = "0.2"
 imap = "2"
 lettre = { version = "0.11", default-features = false, features = [
     "builder",
@@ -18,6 +19,8 @@ mail-parser = "0.9"
 native-tls = "0.2"
 roxmltree = "0.20"
 serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
 thiserror = { workspace = true }
 trpn-core = { workspace = true }
 trpn-store = { workspace = true }

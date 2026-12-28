@@ -32,9 +32,11 @@ impl imap::Authenticator for XOAuth2<'_> {
     }
 }
 
-/// Log in to an already connected client, by password or by OAuth2 token.
+/// Log in a freshly connected client, by password or by OAuth2 token.
+///
+/// Both `login` and `authenticate` consume the client, so it comes in by value.
 fn login_session(
-    client: &mut imap::Client<native_tls::TlsStream<std::net::TcpStream>>,
+    client: imap::Client<native_tls::TlsStream<std::net::TcpStream>>,
     login: &str,
     credential: Credential<'_>,
 ) -> Result<Session, MailError> {
@@ -43,8 +45,8 @@ fn login_session(
             .login(login, password)
             .map_err(|error| imap_err(error.0)),
         Credential::OAuthToken(token) => client
-            .authenticate("XOAUTH2", XOAuth2 { user: login, token })
-            .map_err(imap_err),
+            .authenticate("XOAUTH2", &XOAuth2 { user: login, token })
+            .map_err(|error| imap_err(error.0)),
     }
 }
 
@@ -253,8 +255,8 @@ fn open_session(account: &Account, credential: Credential<'_>) -> Result<Session
         .unwrap_or_else(|| account.email.clone());
 
     let tls = native_tls::TlsConnector::builder().build()?;
-    let mut client = imap::connect((host.as_str(), port), host.as_str(), &tls).map_err(imap_err)?;
-    login_session(&mut client, &login, credential)
+    let client = imap::connect((host.as_str(), port), host.as_str(), &tls).map_err(imap_err)?;
+    login_session(client, &login, credential)
 }
 
 fn uid_set(uid: u32) -> String {
@@ -818,8 +820,8 @@ pub fn check_login(
     credential: Credential<'_>,
 ) -> Result<usize, MailError> {
     let tls = native_tls::TlsConnector::builder().build()?;
-    let mut client = imap::connect((host, port), host, &tls).map_err(imap_err)?;
-    let mut session = login_session(&mut client, username, credential)?;
+    let client = imap::connect((host, port), host, &tls).map_err(imap_err)?;
+    let mut session = login_session(client, username, credential)?;
     let mailboxes = session.list(None, Some("*")).map_err(imap_err)?;
     let count = mailboxes.len();
     session.logout().map_err(imap_err)?;
@@ -941,17 +943,17 @@ fn smtp_transport(
     } else {
         Tls::Required(tls_parameters)
     };
-    let credentials = match credential {
-        Credential::Password(password) => Credentials::new(login, password.to_string()),
-        Credential::OAuthToken(token) => {
-            Credentials::new(login, token.to_string()).authentication_mechanism(Mechanism::Xoauth2)
+    let builder = SmtpTransport::builder_dangerous(host).port(port).tls(tls);
+    let builder = match credential {
+        Credential::Password(password) => {
+            builder.credentials(Credentials::new(login, password.to_string()))
         }
+        // XOAUTH2 sends the access token as the password, so the mechanism must be named.
+        Credential::OAuthToken(token) => builder
+            .credentials(Credentials::new(login, token.to_string()))
+            .authentication(vec![Mechanism::Xoauth2]),
     };
-    Ok(SmtpTransport::builder_dangerous(host)
-        .port(port)
-        .tls(tls)
-        .credentials(credentials)
-        .build())
+    Ok(builder.build())
 }
 
 /// Hand a built message to SMTP submission.
