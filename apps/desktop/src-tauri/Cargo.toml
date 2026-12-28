@@ -1,0 +1,16 @@
+[package]
+name = "trpn-mail"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "trpn_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { workspace = true }
+
+[dependencies]
+tauri = { workspace = true }
+trpn-core = { workspace = true }
+trpn-store = { workspace = true }

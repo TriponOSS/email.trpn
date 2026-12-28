@@ -1,0 +1,136 @@
+export type ViewId = 'mail' | 'calendar' | 'notes' | 'wallets';
+
+export type AccountKind = 'imap' | 'protonBridge' | 'protonApi';
+export type ProviderAuth = 'password' | 'appPassword' | 'oauth2';
+
+export interface ProviderPreset {
+  id: string;
+  label: string;
+  kind: AccountKind;
+  auth: ProviderAuth;
+  imapHost: string | null;
+  imapPort: number | null;
+  smtpHost: string | null;
+  smtpPort: number | null;
+  caldavUrl: string | null;
+  domains: string[];
+  notes: string;
+  experimental: boolean;
+}
+
+export interface Account {
+  id: number;
+  email: string;
+  displayName: string;
+  kind: AccountKind;
+  provider: string;
+  color: string | null;
+}
+
+export type FolderRole = 'inbox' | 'sent' | 'drafts' | 'archive' | 'trash' | 'spam' | 'custom';
+
+export interface Folder {
+  id: number;
+  accountId: number;
+  name: string;
+  role: FolderRole;
+  unread: number;
+  total: number;
+}
+
+export interface MessageSummary {
+  id: number;
+  accountId: number;
+  folderId: number;
+  threadId: number | null;
+  fromName: string | null;
+  fromEmail: string | null;
+  subject: string;
+  snippet: string;
+  /** Unix seconds. */
+  date: number;
+  isRead: boolean;
+  isStarred: boolean;
+  hasAttachments: boolean;
+}
+
+export interface AttachmentMeta {
+  id: number;
+  filename: string;
+  mime: string;
+  size: number;
+}
+
+export interface MessageBody {
+  id: number;
+  accountId: number;
+  folderId: number;
+  subject: string;
+  fromName: string | null;
+  fromEmail: string | null;
+  to: string[];
+  cc: string[];
+  /** Unix seconds. */
+  date: number;
+  isRead: boolean;
+  isStarred: boolean;
+  bodyText: string | null;
+  bodyHtml: string | null;
+  attachments: AttachmentMeta[];
+}
+
+export interface Note {
+  id: number;
+  title: string;
+  bodyMd: string;
+  pinned: boolean;
+  /** Unix seconds. */
+  updatedAt: number;
+}
+
+export interface NoteInput {
+  id: number | null;
+  title: string;
+  bodyMd: string;
+  pinned: boolean;
+}
+
+export interface CalendarInfo {
+  id: number;
+  name: string;
+  color: string;
+  source: string;
+}
+
+export interface CalendarEvent {
+  id: number;
+  calendarId: number;
+  summary: string;
+  /** Unix seconds. */
+  startsAt: number;
+  /** Unix seconds. */
+  endsAt: number;
+  allDay: boolean;
+  location: string | null;
+}
+
+/** Watch-only wallet entry: addresses and labels only, never keys or seed phrases. */
+export interface Wallet {
+  id: number;
+  chain: string;
+  address: string;
+  label: string;
+  notes: string;
+}
+
+export interface WalletInput {
+  chain: string;
+  address: string;
+  label: string;
+  notes: string;
+}
+
+export interface AppInfo {
+  name: string;
+  version: string;
+}
