@@ -5,10 +5,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use trpn_core::{
-    provider_by_id, provider_presets, Account, AppInfo, CalendarEvent, CalendarEventInput,
-    CalendarInfo, CalendarSource, Contact, ContactInput, DraftInput, Folder, FolderRole,
-    MessageBody, MessageSummary, Note, NoteInput, ProviderPreset, Rule, RuleInput, Signature,
-    SignatureInput,
+    provider_by_id, provider_presets, Account, AddressBookInfo, AppInfo, CalendarEvent,
+    CalendarEventInput, CalendarInfo, CalendarSource, Contact, ContactInput, DraftInput, Folder,
+    FolderRole, MessageBody, MessageSummary, Note, NoteInput, ProviderPreset, Rule, RuleInput,
+    Signature, SignatureInput,
 };
 use trpn_store::Store;
 
@@ -20,6 +20,7 @@ const CHECK_EVENT: &str = "trpn://check";
 const ATTACHMENT_EVENT: &str = "trpn://attachment";
 const OUTBOX_EVENT: &str = "trpn://outbox";
 const CALENDAR_EVENT: &str = "trpn://calendar";
+const CONTACTS_EVENT: &str = "trpn://contacts";
 const OAUTH_EVENT: &str = "trpn://oauth";
 
 /// Setting holding a provider's OAuth client ID, e.g. `oauth.google.clientId`.
@@ -131,6 +132,24 @@ struct ConnectCalendarInput {
     password: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContactSyncEvent {
+    account_id: Option<i64>,
+    address_books: usize,
+    contacts: usize,
+    error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectContactsInput {
+    account_id: i64,
+    url: String,
+    username: Option<String>,
+    password: String,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ImportInviteInput {
@@ -176,6 +195,20 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+/// A separate database connection for work that waits on the network, so the shared one stays
+/// free for the UI.
+fn background_store(store: &Mutex<Store>) -> Result<Store, String> {
+    store.lock().map_err(err)?.reopen().map_err(err)
+}
+
+/// Serialises sync passes for one account, so two of them cannot store the same item twice.
+fn account_lock(account_id: i64) -> Result<Arc<Mutex<()>>, String> {
+    static LOCKS: std::sync::LazyLock<Mutex<std::collections::HashMap<i64, Arc<Mutex<()>>>>> =
+        std::sync::LazyLock::new(Mutex::default);
+    let mut locks = LOCKS.lock().map_err(err)?;
+    Ok(Arc::clone(locks.entry(account_id).or_default()))
+}
+
 fn now_ts() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -210,6 +243,18 @@ fn calendar_keyring_entry(account_id: i64) -> Result<keyring::Entry, String> {
 
 fn stored_calendar_password(account_id: i64) -> Result<Option<String>, String> {
     match calendar_keyring_entry(account_id)?.get_password() {
+        Ok(password) => Ok(Some(password)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn contacts_keyring_entry(account_id: i64) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, &format!("contacts-{account_id}")).map_err(err)
+}
+
+fn stored_contacts_password(account_id: i64) -> Result<Option<String>, String> {
+    match contacts_keyring_entry(account_id)?.get_password() {
         Ok(password) => Ok(Some(password)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(error) => Err(error.to_string()),
@@ -377,9 +422,23 @@ fn await_redirect(
     listener: &std::net::TcpListener,
     expected_state: &str,
 ) -> Result<String, String> {
-    let (mut stream, _) = listener.accept().map_err(err)?;
+    listener.set_nonblocking(true).map_err(err)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline {
+                    return Err("the sign-in was not finished in time; try again".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(error) => return Err(err(error)),
+        }
+    };
+    stream.set_nonblocking(false).map_err(err)?;
     stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(300)))
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
         .map_err(err)?;
     let mut buffer = [0u8; 4096];
     let read = stream.read(&mut buffer).map_err(err)?;
@@ -634,10 +693,13 @@ fn push_flags(state: &AppState, message_id: i64, seen: bool, flagged: bool) {
     let Some((account, mailbox, uid)) = server_target(state, message_id) else {
         return;
     };
-    let Ok(Some(secret)) = account_secret(state, &account) else {
-        return;
+    let state = AppState {
+        store: Arc::clone(&state.store),
     };
     std::thread::spawn(move || {
+        let Ok(Some(secret)) = account_secret(&state, &account) else {
+            return;
+        };
         let _ =
             trpn_transport::set_flags(&account, secret.credential(), &mailbox, uid, seen, flagged);
     });
@@ -648,10 +710,13 @@ fn push_delete(state: &AppState, message_id: i64) {
     let Some((account, mailbox, uid)) = server_target(state, message_id) else {
         return;
     };
-    let Ok(Some(secret)) = account_secret(state, &account) else {
-        return;
+    let state = AppState {
+        store: Arc::clone(&state.store),
     };
     std::thread::spawn(move || {
+        let Ok(Some(secret)) = account_secret(&state, &account) else {
+            return;
+        };
         let _ = trpn_transport::delete_message(&account, secret.credential(), &mailbox, uid);
     });
 }
@@ -659,10 +724,13 @@ fn push_delete(state: &AppState, message_id: i64) {
 /// Best-effort push of a move to the server that owns the message.
 fn push_move_from(state: &AppState, origin: (Account, String, u32), target_mailbox: String) {
     let (account, source, uid) = origin;
-    let Ok(Some(secret)) = account_secret(state, &account) else {
-        return;
+    let state = AppState {
+        store: Arc::clone(&state.store),
     };
     std::thread::spawn(move || {
+        let Ok(Some(secret)) = account_secret(&state, &account) else {
+            return;
+        };
         let _ = trpn_transport::move_message(
             &account,
             secret.credential(),
@@ -1012,8 +1080,20 @@ fn sync_calendars_for(
     };
     let password = stored_calendar_password(account_id)?
         .ok_or_else(|| format!("no calendar password stored for {}", account.email))?;
-    let store = state.store.lock().map_err(err)?;
+    let lock = account_lock(account_id)?;
+    let _syncing = lock.lock().map_err(err)?;
+    let store = background_store(&state.store)?;
     trpn_transport::sync_calendars(&store, &account, &url, &username, &password).map_err(err)
+}
+
+/// A change to mirror to the calendar server.
+enum CalendarWrite {
+    Push(i64),
+    /// Carries the server address, because the local row is already gone.
+    Delete {
+        href: String,
+        etag: Option<String>,
+    },
 }
 
 /// Upload or remove one event on its CalDAV collection, off the UI thread.
@@ -1021,8 +1101,7 @@ fn spawn_calendar_write(
     state: &AppState,
     app: &AppHandle,
     calendar_id: i64,
-    event_id: i64,
-    delete: bool,
+    write: CalendarWrite,
 ) {
     let store = Arc::clone(&state.store);
     let app = app.clone();
@@ -1044,15 +1123,21 @@ fn spawn_calendar_write(
             let password = stored_calendar_password(account_id)?
                 .ok_or_else(|| "no calendar password stored".to_string())?;
             let username = source.username.clone().unwrap_or_default();
-            let store = store.lock().map_err(err)?;
-            if delete {
-                trpn_transport::delete_calendar_event(
-                    &store, &source, &username, &password, event_id,
+            match write {
+                CalendarWrite::Delete { href, etag } => trpn_transport::delete_calendar_event(
+                    &href,
+                    etag.as_deref(),
+                    &username,
+                    &password,
                 )
-                .map_err(err)
-            } else {
-                trpn_transport::push_calendar_event(&store, &source, &username, &password, event_id)
+                .map_err(err),
+                CalendarWrite::Push(event_id) => {
+                    let store = background_store(&store)?;
+                    trpn_transport::push_calendar_event(
+                        &store, &source, &username, &password, event_id,
+                    )
                     .map_err(err)
+                }
             }
         })();
         if let Err(error) = outcome {
@@ -1116,7 +1201,9 @@ fn connect_calendar(
     std::thread::spawn(move || {
         let state = AppState { store };
         let outcome = (|| -> Result<trpn_transport::CalendarSyncReport, String> {
-            let store = state.store.lock().map_err(err)?;
+            let lock = account_lock(account_id)?;
+            let _syncing = lock.lock().map_err(err)?;
+            let store = background_store(&state.store)?;
             trpn_transport::sync_calendars(&store, &account, &url, &username, &input.password)
                 .map_err(err)
         })();
@@ -1224,23 +1311,35 @@ fn save_event(
         let store = state.store.lock().map_err(err)?;
         store.save_event(&input).map_err(err)?
     };
-    spawn_calendar_write(state.inner(), &app, event.calendar_id, event.id, false);
+    spawn_calendar_write(
+        state.inner(),
+        &app,
+        event.calendar_id,
+        CalendarWrite::Push(event.id),
+    );
     Ok(event)
 }
 
 #[tauri::command]
 fn delete_event(id: i64, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let calendar_id = {
+    let stored = {
         let store = state.store.lock().map_err(err)?;
-        let calendar_id = store
-            .stored_event(id)
-            .map_err(err)?
-            .map(|event| event.calendar_id);
+        let stored = store.stored_event(id).map_err(err)?;
         store.delete_event(id).map_err(err)?;
-        calendar_id
+        stored
     };
-    if let Some(calendar_id) = calendar_id {
-        spawn_calendar_write(state.inner(), &app, calendar_id, id, true);
+    if let Some(event) = stored {
+        if let Some(href) = event.href {
+            spawn_calendar_write(
+                state.inner(),
+                &app,
+                event.calendar_id,
+                CalendarWrite::Delete {
+                    href,
+                    etag: event.etag,
+                },
+            );
+        }
     }
     Ok(())
 }
@@ -1285,8 +1384,249 @@ fn import_invite(
             })
             .map_err(err)?
     };
-    spawn_calendar_write(state.inner(), &app, event.calendar_id, event.id, false);
+    spawn_calendar_write(
+        state.inner(),
+        &app,
+        event.calendar_id,
+        CalendarWrite::Push(event.id),
+    );
     Ok(event)
+}
+
+// ---- carddav contacts ----
+
+/// Account, address book URL and login for one CardDAV connection.
+fn contacts_connection(store: &Store, account_id: i64) -> Result<(Account, String, String), String> {
+    let account = store
+        .account(account_id)
+        .map_err(err)?
+        .ok_or_else(|| format!("unknown account {account_id}"))?;
+    let book = store
+        .address_book_source(account_id)
+        .map_err(err)?
+        .ok_or_else(|| format!("no contacts are connected for {}", account.email))?;
+    let username = book
+        .username
+        .clone()
+        .filter(|username| !username.is_empty())
+        .unwrap_or_else(|| account.email.clone());
+    Ok((account, book.url, username))
+}
+
+/// Pull one account's CardDAV address books into the store.
+fn sync_contacts_for(
+    state: &AppState,
+    account_id: i64,
+) -> Result<trpn_transport::ContactSyncReport, String> {
+    let (account, url, username) = {
+        let store = state.store.lock().map_err(err)?;
+        contacts_connection(&store, account_id)?
+    };
+    let password = stored_contacts_password(account_id)?
+        .ok_or_else(|| format!("no contacts password stored for {}", account.email))?;
+    let lock = account_lock(account_id)?;
+    let _syncing = lock.lock().map_err(err)?;
+    let store = background_store(&state.store)?;
+    trpn_transport::sync_contacts(&store, &account, &url, &username, &password).map_err(err)
+}
+
+/// A change to mirror to the contacts server.
+enum ContactWrite {
+    Push(i64),
+    /// Carries the server address, because the local row is already gone.
+    Delete {
+        href: String,
+        etag: Option<String>,
+    },
+}
+
+/// Upload or remove one contact on its CardDAV address book, off the UI thread.
+fn spawn_contacts_write(
+    state: &AppState,
+    app: &AppHandle,
+    account_id: i64,
+    write: ContactWrite,
+) {
+    let store = Arc::clone(&state.store);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let outcome = (|| -> Result<(), String> {
+            let book = {
+                let store = store.lock().map_err(err)?;
+                let Some(book) = store.address_book_source(account_id).map_err(err)? else {
+                    return Ok(());
+                };
+                book
+            };
+            let password = stored_contacts_password(account_id)?
+                .ok_or_else(|| "no contacts password stored".to_string())?;
+            let username = book.username.clone().unwrap_or_default();
+            match write {
+                ContactWrite::Delete { href, etag } => {
+                    trpn_transport::delete_dav_contact(&href, &username, &password, etag.as_deref())
+                        .map_err(err)
+                }
+                ContactWrite::Push(contact_id) => {
+                    let store = background_store(&store)?;
+                    trpn_transport::push_contact(
+                        &store,
+                        &book.url,
+                        account_id,
+                        &username,
+                        &password,
+                        contact_id,
+                    )
+                    .map_err(err)
+                }
+            }
+        })();
+        if let Err(error) = outcome {
+            let _ = app.emit(
+                CONTACTS_EVENT,
+                ContactSyncEvent {
+                    account_id: Some(account_id),
+                    address_books: 0,
+                    contacts: 0,
+                    error: Some(error),
+                },
+            );
+        }
+    });
+}
+
+#[tauri::command]
+fn list_address_books(state: State<'_, AppState>) -> Result<Vec<AddressBookInfo>, String> {
+    let store = state.store.lock().map_err(err)?;
+    Ok(store
+        .address_book_sources()
+        .map_err(err)?
+        .into_iter()
+        .map(|book| AddressBookInfo {
+            id: book.id,
+            account_id: book.account_id,
+            name: book.name,
+            url: book.url,
+        })
+        .collect())
+}
+
+/// Connect an account to a CardDAV server and remember the credential in the OS keyring.
+#[tauri::command]
+fn connect_contacts(
+    input: ConnectContactsInput,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let url = input.url.trim().to_string();
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("a contacts address must start with http:// or https://".to_string());
+    }
+    let account = {
+        let store = state.store.lock().map_err(err)?;
+        store
+            .account(input.account_id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown account {}", input.account_id))?
+    };
+    let username = input
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|username| !username.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| account.email.clone());
+    contacts_keyring_entry(account.id)?
+        .set_password(&input.password)
+        .map_err(err)?;
+
+    let account_id = account.id;
+    let store = Arc::clone(&state.store);
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let state = AppState { store };
+        let outcome = (|| -> Result<trpn_transport::ContactSyncReport, String> {
+            let lock = account_lock(account_id)?;
+            let _syncing = lock.lock().map_err(err)?;
+            let store = background_store(&state.store)?;
+            trpn_transport::sync_contacts(&store, &account, &url, &username, &input.password)
+                .map_err(err)
+        })();
+        let payload = match outcome {
+            Ok(report) => ContactSyncEvent {
+                account_id: Some(account_id),
+                address_books: report.address_books,
+                contacts: report.contacts,
+                error: None,
+            },
+            Err(error) => ContactSyncEvent {
+                account_id: Some(account_id),
+                address_books: 0,
+                contacts: 0,
+                error: Some(error),
+            },
+        };
+        let _ = handle.emit(CONTACTS_EVENT, payload);
+    });
+    Ok(())
+}
+
+/// Forget an account's contacts credential and drop its address books.
+#[tauri::command]
+fn disconnect_contacts(account_id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    match contacts_keyring_entry(account_id)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let store = state.store.lock().map_err(err)?;
+    store.remove_address_books(account_id).map_err(err)
+}
+
+/// Refresh every connected address book on a worker thread; progress arrives as `trpn://contacts`.
+#[tauri::command]
+fn start_contacts_sync(
+    account_id: Option<i64>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<i64>, String> {
+    let account_ids: Vec<i64> = {
+        let store = state.store.lock().map_err(err)?;
+        match account_id {
+            Some(id) => vec![id],
+            None => store
+                .address_book_sources()
+                .map_err(err)?
+                .into_iter()
+                .filter_map(|book| book.account_id)
+                .collect(),
+        }
+    };
+    let mut queued: Vec<i64> = account_ids.clone();
+    queued.sort_unstable();
+    queued.dedup();
+
+    for id in queued.iter().copied() {
+        let store = Arc::clone(&state.store);
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            let state = AppState { store };
+            let payload = match sync_contacts_for(&state, id) {
+                Ok(report) => ContactSyncEvent {
+                    account_id: Some(id),
+                    address_books: report.address_books,
+                    contacts: report.contacts,
+                    error: None,
+                },
+                Err(error) => ContactSyncEvent {
+                    account_id: Some(id),
+                    address_books: 0,
+                    contacts: 0,
+                    error: Some(error),
+                },
+            };
+            let _ = handle.emit(CONTACTS_EVENT, payload);
+        });
+    }
+    Ok(queued)
 }
 
 /// Sign in to a provider in the user's browser, then keep the tokens in the OS keyring.
@@ -1431,16 +1771,50 @@ fn search_contacts(query: String, state: State<'_, AppState>) -> Result<Vec<Cont
     store.search_contacts(&query).map_err(err)
 }
 
+/// Save a contact locally, then mirror it into its address book when it belongs to one.
 #[tauri::command]
-fn save_contact(contact: ContactInput, state: State<'_, AppState>) -> Result<Contact, String> {
-    let store = state.store.lock().map_err(err)?;
-    store.save_contact(&contact).map_err(err)
+fn save_contact(
+    contact: ContactInput,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Contact, String> {
+    let (saved, account_id) = {
+        let store = state.store.lock().map_err(err)?;
+        let saved = store.save_contact(&contact).map_err(err)?;
+        let account_id = store
+            .stored_contact(saved.id)
+            .map_err(err)?
+            .and_then(|stored| stored.account_id);
+        (saved, account_id)
+    };
+    if let Some(account_id) = account_id {
+        spawn_contacts_write(state.inner(), &app, account_id, ContactWrite::Push(saved.id));
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
-fn delete_contact(id: i64, state: State<'_, AppState>) -> Result<(), String> {
-    let store = state.store.lock().map_err(err)?;
-    store.delete_contact(id).map_err(err)
+fn delete_contact(id: i64, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let stored = {
+        let store = state.store.lock().map_err(err)?;
+        let stored = store.stored_contact(id).map_err(err)?;
+        store.delete_contact(id).map_err(err)?;
+        stored
+    };
+    if let Some(stored) = stored {
+        if let (Some(account_id), Some(href)) = (stored.account_id, stored.href) {
+            spawn_contacts_write(
+                state.inner(),
+                &app,
+                account_id,
+                ContactWrite::Delete {
+                    href,
+                    etag: stored.etag,
+                },
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Addresses for the composer's autocomplete: saved contacts plus frequent correspondents.
@@ -1655,7 +2029,9 @@ fn build_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 fn sync_now(state: &AppState, account: &Account) -> Result<trpn_transport::SyncReport, String> {
     let secret = account_secret(state, account)?
         .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
-    let store = state.store.lock().map_err(err)?;
+    let lock = account_lock(account.id)?;
+    let _syncing = lock.lock().map_err(err)?;
+    let store = background_store(&state.store)?;
     trpn_transport::sync_account(&store, account, secret.credential()).map_err(err)
 }
 
@@ -1785,15 +2161,25 @@ fn spawn_idle_supervisor(app: AppHandle, store: Arc<Mutex<Store>>) {
 }
 
 /// Import an mbox archive or a single `.eml` message into a folder of an account.
-#[tauri::command]
+#[tauri::command(async)]
 fn import_mail(
-    account_id: i64,
-    role: String,
-    content: String,
+    request: tauri::ipc::Request<'_>,
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
-    let role = FolderRole::from_db(&role);
-    let store = state.store.lock().map_err(err)?;
+    // The file travels as the raw request body, because mail is not always valid UTF-8.
+    let tauri::ipc::InvokeBody::Raw(content) = request.body() else {
+        return Err("the import carried no file".to_string());
+    };
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| format!("the import is missing {name}"))
+    };
+    let account_id: i64 = header("account-id")?.parse().map_err(err)?;
+    let role = FolderRole::from_db(header("folder-role")?);
+    let store = background_store(&state.store)?;
     let account = store
         .account(account_id)
         .map_err(err)?
@@ -1804,7 +2190,7 @@ fn import_mail(
             .add_folder(account_id, role_label(&role), &role)
             .map_err(err)?,
     };
-    let report = trpn_transport::import_messages(&store, &account, folder.id, content.as_bytes())
+    let report = trpn_transport::import_messages(&store, &account, folder.id, content)
         .map_err(err)?;
     Ok(report.imported)
 }
@@ -2015,6 +2401,10 @@ pub fn run() {
             connect_calendar,
             disconnect_calendar,
             start_calendar_sync,
+            list_address_books,
+            connect_contacts,
+            disconnect_contacts,
+            start_contacts_sync,
             events_between,
             save_event,
             delete_event,

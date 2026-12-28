@@ -2,14 +2,17 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
   Account,
+  AddressBookInfo,
   AppInfo,
   CalendarEvent,
   CalendarEventInput,
   CalendarInfo,
   CalendarSource,
   ConnectCalendarInput,
+  ConnectContactsInput,
   Contact,
   ContactInput,
+  ContactSyncEvent,
   DraftInput,
   Folder,
   FolderRole,
@@ -118,6 +121,7 @@ const CHECK_EVENT = 'trpn://check';
 const ATTACHMENT_EVENT = 'trpn://attachment';
 const OUTBOX_EVENT = 'trpn://outbox';
 const CALENDAR_EVENT = 'trpn://calendar';
+const CONTACTS_EVENT = 'trpn://contacts';
 const OAUTH_EVENT = 'trpn://oauth';
 
 export interface Backend {
@@ -191,6 +195,13 @@ export interface Backend {
   disconnectCalendar(accountId: number): Promise<void>;
   /** Refresh one account's calendars, or every connected account. */
   startCalendarSync(accountId: number | null): Promise<number[]>;
+  /** DAV address books connected for the accounts. */
+  listAddressBooks(): Promise<AddressBookInfo[]>;
+  /** Connect an account to a CardDAV server; progress arrives through `onContactsEvent`. */
+  connectContacts(input: ConnectContactsInput): Promise<void>;
+  disconnectContacts(accountId: number): Promise<void>;
+  /** Refresh one account's contacts, or every connected account. */
+  startContactsSync(accountId: number | null): Promise<number[]>;
   /** Events overlapping a window. */
   eventsBetween(start: number, end: number): Promise<CalendarEvent[]>;
   /** Save an event and mirror it to its collection when that collection is on a server. */
@@ -200,6 +211,8 @@ export interface Backend {
   messageInvite(messageId: number): Promise<string | null>;
   /** Add a message's invitation to a calendar. */
   importInvite(messageId: number, calendarId: number): Promise<CalendarEvent>;
+  /** Import an mbox archive or a single `.eml` message; resolves with how many were imported. */
+  importMail(accountId: number, role: FolderRole, content: Uint8Array): Promise<number>;
   /** Open the provider's sign-in page; the result arrives through `onOAuthEvent`. */
   startOAuth(input: OAuthStartInput): Promise<void>;
   /** True when an account has an OAuth sign-in stored in the keyring. */
@@ -267,12 +280,20 @@ const tauriBackend: Backend = {
   connectCalendar: (input) => invoke<void>('connect_calendar', { input }),
   disconnectCalendar: (accountId) => invoke<void>('disconnect_calendar', { accountId }),
   startCalendarSync: (accountId) => invoke<number[]>('start_calendar_sync', { accountId }),
+  listAddressBooks: () => invoke<AddressBookInfo[]>('list_address_books'),
+  connectContacts: (input) => invoke<void>('connect_contacts', { input }),
+  disconnectContacts: (accountId) => invoke<void>('disconnect_contacts', { accountId }),
+  startContactsSync: (accountId) => invoke<number[]>('start_contacts_sync', { accountId }),
   eventsBetween: (start, end) => invoke<CalendarEvent[]>('events_between', { start, end }),
   saveEvent: (input) => invoke<CalendarEvent>('save_event', { input }),
   deleteEvent: (id) => invoke<void>('delete_event', { id }),
   messageInvite: (messageId) => invoke<string | null>('message_invite', { id: messageId }),
   importInvite: (messageId, calendarId) =>
     invoke<CalendarEvent>('import_invite', { input: { messageId, calendarId } }),
+  importMail: (accountId, role, content) =>
+    invoke<number>('import_mail', content, {
+      headers: { 'account-id': String(accountId), 'folder-role': role }
+    }),
   startOAuth: (input) => invoke<void>('start_oauth', { input }),
   oauthStatus: (accountId) => invoke<boolean>('oauth_status', { accountId }),
   clearOAuth: (accountId) => invoke<void>('clear_oauth', { accountId })
@@ -324,6 +345,14 @@ export async function onCalendarEvent(
 ): Promise<() => void> {
   if (!isTauri) return () => {};
   return listen<CalendarSyncEvent>(CALENDAR_EVENT, (event) => handler(event.payload));
+}
+
+/** Subscribe to contacts sync progress and write failures. A no-op outside Tauri. */
+export async function onContactsEvent(
+  handler: (event: ContactSyncEvent) => void
+): Promise<() => void> {
+  if (!isTauri) return () => {};
+  return listen<ContactSyncEvent>(CONTACTS_EVENT, (event) => handler(event.payload));
 }
 
 /** Subscribe to provider sign-in results. A no-op outside Tauri. */

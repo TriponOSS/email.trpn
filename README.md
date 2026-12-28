@@ -79,12 +79,12 @@ apps/desktop/
 
 | Provider | Transport | Auth | Status |
 | --- | --- | --- | --- |
-| Google / Gmail | IMAP + SMTP | OAuth2 (app password fallback) | preset catalogue ✅ · sign-in & sync planned |
-| Microsoft Outlook / 365 | IMAP + SMTP | OAuth2 | preset catalogue ✅ · sign-in & sync planned |
-| Proton Mail (free plan) | Proton API | password + OpenPGP keys | preset catalogue ✅ · adapter planned (unofficial API) |
-| Proton Mail (paid) | Bridge IMAP + SMTP | app password | preset catalogue ✅ · sync planned |
-| iCloud, Fastmail, Yahoo, Zoho, GMX, mailbox.org, Posteo | IMAP + SMTP | password / app password | preset catalogue ✅ · sync planned |
-| Any other server | IMAP + SMTP | password | preset catalogue ✅ · manual host entry planned |
+| Google / Gmail | IMAP + SMTP | OAuth2 (app password fallback) | catalogue ✅ · OAuth2 sign-in and sync written, unverified against a live mailbox |
+| Microsoft Outlook / 365 | IMAP + SMTP | OAuth2 | catalogue ✅ · OAuth2 sign-in and sync written, unverified against a live mailbox |
+| Proton Mail (free plan) | Proton API | password + OpenPGP keys | catalogue ✅ · adapter planned (unofficial API) |
+| Proton Mail (paid) | Bridge IMAP + SMTP | app password | catalogue ✅ · IMAP/SMTP sync written, unverified |
+| iCloud, Fastmail, Yahoo, Zoho, GMX, mailbox.org, Posteo | IMAP + SMTP | password / app password | catalogue ✅ · IMAP/SMTP sync written, unverified |
+| Any other server | IMAP + SMTP | password | catalogue ✅ · manual host entry and sync written, unverified |
 
 > Proton free accounts have no IMAP/SMTP/POP3 access, so they can only be reached through Proton's
 > undocumented API (E2EE handled locally) or Proton Bridge on a paid plan. The unofficial path is
@@ -117,13 +117,13 @@ updating silently.
 | Milestone | Scope | State |
 | --- | --- | --- |
 | **M0** Shell | Tauri + Rust core, SQLite store, LavUIX/shape UI, provider catalogue, CI pipeline | ✅ shipped |
-| **M1** Mail engine | IMAP/SMTP transport, credentials, folder + message sync, send, outbox retry | ✅ incremental sync, flag read-back, server-side move/delete, Sent APPEND, threaded cache, attachments, outbox with backoff, rules |
-| **M2** Power mail | OAuth2 for Google/Microsoft, IDLE push, conversation UI, FTS search UI | ✅ OAuth2 with PKCE and keyring tokens, XOAUTH2 for IMAP and SMTP, IDLE push, conversations, full-text search, rules |
-| **M3** Calendar & notes | CalDAV sync, ICS import/export, invites from mail, reminders | 🔄 discovery, pull, push, ICS read/write, invite import, event editor and reminders in the agenda landed; OS notifications pending |
+| **M1** Mail engine | IMAP/SMTP transport, credentials, folder + message sync, send, outbox retry | 🔄 code complete: incremental sync, flag read-back, server-side move/delete, Sent APPEND, threaded cache, attachments, outbox with backoff, rules — not yet run against a live mailbox |
+| **M2** Power mail | OAuth2 for Google/Microsoft, IDLE push, conversation UI, FTS search UI | 🔄 code complete: PKCE sign-in with keyring tokens, XOAUTH2, IDLE supervisor, conversations, full-text search — not yet run against a live account |
+| **M3** Calendar & notes | CalDAV sync, ICS import/export, invites from mail, reminders | 🔄 discovery, pull, push, ICS read/write, invite import, event editor; reminders show in the agenda and as OS notifications |
 | **M4** Proton | Free-plan adapter through Proton's open-source crypto libraries | planned |
-| **M5** Packaging | Signed AppImage/deb/rpm, Windows and macOS bundles, auto-update | 🔄 bundles and the tag-driven release workflow landed; signing secrets and the updater key are the operator's step |
-| **M6** Power features | Command palette, tray + OS notifications, mbox/eml import, saved searches, per-account schedules | 🔄 mbox and `.eml` import landed; palette, tray, and notifications pending |
-| **M7** Ecosystem | CardDAV contacts, JMAP provider, plugin hooks, localisation, accessibility pass, portable mode | planned |
+| **M5** Packaging | Signed AppImage/deb/rpm, Windows and macOS bundles, auto-update | 🔄 deb bundle in CI, tag-driven release workflow for Linux/Windows/macOS written and never run; signing secrets and the updater key are the operator's step |
+| **M6** Power features | Command palette, tray + OS notifications, mbox/eml import, saved searches, per-account schedules | 🔄 palette, tray, notifications and mbox/`.eml` import landed; saved searches and per-account schedules planned |
+| **M7** Ecosystem | CardDAV contacts, JMAP provider, plugin hooks, localisation, accessibility pass, portable mode | 🔄 CardDAV contacts (store, sync, settings) landed; JMAP, plugin hooks, localisation, accessibility pass and portable mode planned |
 
 ## Development
 

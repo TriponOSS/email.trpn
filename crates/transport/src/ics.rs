@@ -59,8 +59,11 @@ fn unfold(ics: &str) -> Vec<String> {
     lines
 }
 
+/// Name, parameters, and value of one content line.
+type Property = (String, Vec<(String, String)>, String);
+
 /// Split `NAME;PARAM=VALUE:content` into its three parts.
-fn split_property(line: &str) -> Option<(String, Vec<(String, String)>, String)> {
+fn split_property(line: &str) -> Option<Property> {
     let mut separator = None;
     let mut quoted = false;
     for (index, character) in line.char_indices() {
@@ -188,7 +191,7 @@ pub fn parse_trigger_minutes(value: &str) -> Option<i64> {
         None => (body, ""),
     };
     let mut minutes = 0;
-    let mut read = |unit: char, scale: i64, minutes: &mut i64| {
+    let read = |unit: char, scale: i64, minutes: &mut i64| {
         if let Some(index) = time_part.find(unit) {
             let prefix = &time_part[..index];
             let start = prefix
@@ -292,10 +295,8 @@ pub fn parse_events(ics: &str) -> Vec<IcsEvent> {
                     has_end = true;
                 }
             }
-            "TRIGGER" => {
-                if current.reminder_minutes.is_none() {
-                    current.reminder_minutes = parse_trigger_minutes(&value).map(i64::abs);
-                }
+            "TRIGGER" if current.reminder_minutes.is_none() => {
+                current.reminder_minutes = parse_trigger_minutes(&value).map(i64::abs);
             }
             _ => {}
         }

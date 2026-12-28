@@ -281,6 +281,16 @@ export function createBrowserBackend(): Backend {
     startCalendarSync: async () => {
       throw new Error(NO_STORE);
     },
+    listAddressBooks: async () => [],
+    connectContacts: async () => {
+      throw new Error(NO_STORE);
+    },
+    disconnectContacts: async () => {
+      throw new Error(NO_STORE);
+    },
+    startContactsSync: async () => {
+      throw new Error(NO_STORE);
+    },
     eventsBetween: async () => [],
     saveEvent: async () => {
       throw new Error(NO_STORE);
@@ -290,6 +300,9 @@ export function createBrowserBackend(): Backend {
     },
     messageInvite: async () => null,
     importInvite: async () => {
+      throw new Error(NO_STORE);
+    },
+    importMail: async () => {
       throw new Error(NO_STORE);
     },
     startOAuth: async () => {

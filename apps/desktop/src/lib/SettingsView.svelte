@@ -1,9 +1,20 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { backend, SETTING_SYNC_INTERVAL, onOutboxEvent } from './backend';
+  import {
+    backend,
+    browserPreview,
+    SETTING_SYNC_INTERVAL,
+    oauthClientSetting,
+    onContactsEvent,
+    onOAuthEvent,
+    onOutboxEvent,
+    onSyncEvent
+  } from './backend';
   import type {
     Account,
+    AddressBookInfo,
     AppInfo,
+    FolderRole,
     ProviderPreset,
     Rule,
     RuleAction,
@@ -65,6 +76,26 @@
   let passwordFor = $state<number | null>(null);
   let passwordDraft = $state('');
   let error = $state<string | null>(null);
+
+  // Provider sign-in
+  const oauthProviders = [
+    {
+      id: 'google',
+      label: 'Google',
+      placeholder: '1234567890-abc.apps.googleusercontent.com'
+    },
+    { id: 'microsoft', label: 'Microsoft', placeholder: 'Application (client) ID from Entra' }
+  ];
+  let clientDraft = $state<Record<string, string>>({ google: '', microsoft: '' });
+  let clientFeedback = $state<Record<string, { text: string; ok: boolean }>>({});
+  let connectProvider = $state('google');
+  let connectEmail = $state('');
+  let connectWaiting = $state(false);
+  let connectMessage = $state<string | null>(null);
+  let connectOk = $state(false);
+  let accountOauth = $state<Record<number, boolean>>({});
+  let accountSync = $state<Record<number, string>>({});
+  let accountSyncOk = $state<Record<number, boolean>>({});
 
   const protonAccounts = $derived(accounts.filter((account) => account.kind === 'protonApi'));
   const accountOptions = $derived(
@@ -186,6 +217,65 @@
     }
   }
 
+  // CardDAV address books
+  let books = $state<AddressBookInfo[]>([]);
+  let bookAccountId = $state('');
+  let bookUrl = $state('');
+  let bookUsername = $state('');
+  let bookPassword = $state('');
+  let bookStatus = $state<string | null>(null);
+  let bookOk = $state(false);
+  let bookBusy = $state(false);
+
+  async function loadBooks() {
+    try {
+      books = await backend.listAddressBooks();
+      if (!bookAccountId && accounts.length > 0) bookAccountId = String(accounts[0].id);
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function connectBook() {
+    if (!bookAccountId || !bookUrl.trim() || !bookPassword) return;
+    bookBusy = true;
+    bookStatus = null;
+    try {
+      await backend.connectContacts({
+        accountId: Number(bookAccountId),
+        url: bookUrl.trim(),
+        username: bookUsername.trim() || null,
+        password: bookPassword
+      });
+      bookOk = true;
+      bookStatus = 'Connecting to the address book…';
+      bookPassword = '';
+    } catch (err) {
+      bookOk = false;
+      bookStatus = describe(err);
+    } finally {
+      bookBusy = false;
+    }
+  }
+
+  async function disconnectBook(accountId: number) {
+    try {
+      await backend.disconnectContacts(accountId);
+      await loadBooks();
+      await loadContacts(contactQuery);
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function syncBooks(accountId: number | null) {
+    try {
+      await backend.startContactsSync(accountId);
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
   // Contacts
   let contacts = $state<Contact[]>([]);
   let contactQuery = $state('');
@@ -302,13 +392,39 @@
   let syncInterval = $state('10');
   let pending = $state(0);
   let syncStatus = $state<string | null>(null);
+  let idlePush = $state(true);
+  let notifications = $state(true);
 
   async function loadSync() {
     error = null;
     try {
-      const raw = await backend.getSetting(SETTING_SYNC_INTERVAL);
-      syncInterval = raw ?? '10';
+      const [rawInterval, rawPush, rawNotify] = await Promise.all([
+        backend.getSetting(SETTING_SYNC_INTERVAL),
+        backend.getSetting('sync.idlePush'),
+        backend.getSetting('ui.notifications')
+      ]);
+      syncInterval = rawInterval ?? '10';
+      idlePush = rawPush !== '0';
+      notifications = rawNotify !== '0';
       pending = await backend.pendingOutbox();
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function saveIdlePush() {
+    error = null;
+    try {
+      await backend.setSetting('sync.idlePush', idlePush ? '1' : '0');
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function saveNotifications() {
+    error = null;
+    try {
+      await backend.setSetting('ui.notifications', notifications ? '1' : '0');
     } catch (err) {
       error = describe(err);
     }
@@ -347,6 +463,106 @@
     }
   }
 
+  // Import mail
+  const IMPORT_ROLE_OPTIONS: { value: FolderRole; label: string }[] = [
+    { value: 'inbox', label: 'Inbox' },
+    { value: 'archive', label: 'Archive' },
+    { value: 'sent', label: 'Sent' },
+    { value: 'trash', label: 'Trash' }
+  ];
+
+  let importAccounts = $state<Account[]>([]);
+  let importAccountId = $state('');
+  let importRole = $state<FolderRole>('inbox');
+  let importFile = $state<File | null>(null);
+  let importStatus = $state<string | null>(null);
+  let importFailed = $state(false);
+  let importBusy = $state(false);
+
+  const importAccountOptions = $derived(
+    importAccounts.map((account) => ({
+      value: String(account.id),
+      label: account.displayName || account.email
+    }))
+  );
+
+  async function loadImportAccounts() {
+    try {
+      importAccounts = await backend.listAccounts();
+      if (!importAccountId && importAccounts.length > 0) {
+        importAccountId = String(importAccounts[0].id);
+      }
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function runImport() {
+    if (!importFile || !importAccountId) return;
+    error = null;
+    importStatus = null;
+    importFailed = false;
+    importBusy = true;
+    try {
+      const content = new Uint8Array(await importFile.arrayBuffer());
+      const count = await backend.importMail(Number(importAccountId), importRole, content);
+      importStatus = count === 1 ? 'Imported 1 message.' : `Imported ${count} messages.`;
+      importFile = null;
+    } catch (err) {
+      importFailed = true;
+      importStatus = describe(err);
+    } finally {
+      importBusy = false;
+    }
+  }
+
+  // Updates
+  type AvailableUpdate = { version: string; downloadAndInstall: () => Promise<void> };
+
+  let availableUpdate = $state<AvailableUpdate | null>(null);
+  let updateStatus = $state<string | null>(null);
+  let updateFailed = $state(false);
+  let updateBusy = $state(false);
+
+  async function checkForUpdates() {
+    updateStatus = null;
+    availableUpdate = null;
+    updateFailed = false;
+    updateBusy = true;
+    try {
+      const { check } = await import('@tauri-apps/plugin-updater');
+      const update = await check();
+      if (update) {
+        availableUpdate = update;
+        updateStatus = `${info.name} ${update.version} is available.`;
+      } else {
+        updateStatus = `${info.name} is up to date`;
+      }
+    } catch (err) {
+      updateFailed = true;
+      updateStatus = describe(err);
+    } finally {
+      updateBusy = false;
+    }
+  }
+
+  async function installUpdate() {
+    if (!availableUpdate) return;
+    updateStatus = null;
+    updateFailed = false;
+    updateBusy = true;
+    try {
+      await availableUpdate.downloadAndInstall();
+      const { relaunch } = await import('@tauri-apps/plugin-process');
+      await relaunch();
+    } catch (err) {
+      updateFailed = true;
+      updateStatus = describe(err);
+    } finally {
+      updateBusy = false;
+    }
+  }
+
   function providerLabel(id: string): string {
     return providers.find((p) => p.id === id)?.label ?? id;
   }
@@ -376,6 +592,83 @@
       await onaccountschange();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function loadProviderSignIn() {
+    try {
+      const [google, microsoft] = await Promise.all([
+        backend.getSetting(oauthClientSetting('google')),
+        backend.getSetting(oauthClientSetting('microsoft'))
+      ]);
+      clientDraft = { google: google ?? '', microsoft: microsoft ?? '' };
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function saveClientId(providerId: string) {
+    const value = (clientDraft[providerId] ?? '').trim();
+    if (!value) return;
+    try {
+      await backend.setSetting(oauthClientSetting(providerId), value);
+      clientFeedback = { ...clientFeedback, [providerId]: { text: 'Saved', ok: true } };
+    } catch (err) {
+      clientFeedback = { ...clientFeedback, [providerId]: { text: describe(err), ok: false } };
+    }
+  }
+
+  async function connectAccount() {
+    if (connectWaiting || !connectEmail.includes('@')) return;
+    connectWaiting = true;
+    connectOk = false;
+    connectMessage = 'Waiting for your browser…';
+    try {
+      await backend.startOAuth({
+        accountId: null,
+        provider: connectProvider,
+        email: connectEmail.trim(),
+        displayName: null
+      });
+    } catch (err) {
+      connectWaiting = false;
+      connectMessage = describe(err);
+    }
+  }
+
+  async function refreshOAuthStatus() {
+    try {
+      const entries = await Promise.all(
+        accounts.map(async (account) => [account.id, await backend.oauthStatus(account.id)] as const)
+      );
+      const next: Record<number, boolean> = {};
+      for (const [id, signedIn] of entries) next[id] = signedIn;
+      accountOauth = next;
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function signOutOAuth(accountId: number) {
+    error = null;
+    try {
+      await backend.clearOAuth(accountId);
+      await onaccountschange();
+      await refreshOAuthStatus();
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  async function syncAccount(accountId: number) {
+    error = null;
+    accountSync = { ...accountSync, [accountId]: 'Sync started.' };
+    accountSyncOk = { ...accountSyncOk, [accountId]: true };
+    try {
+      await backend.startSync(accountId);
+    } catch (err) {
+      accountSync = { ...accountSync, [accountId]: describe(err) };
+      accountSyncOk = { ...accountSyncOk, [accountId]: false };
     }
   }
 
@@ -421,16 +714,31 @@
     } else if (active === 'contacts') {
       contactQuery = '';
       void loadContacts('');
+      void loadBooks();
     } else if (active === 'signatures') {
       void loadSignatures();
     } else if (active === 'sync') {
       void loadSync();
+    } else if (active === 'accounts') {
+      void loadProviderSignIn();
+      void loadImportAccounts();
     }
+  });
+
+  // Keep the per-account "Signed in" state in step with the account list.
+  $effect(() => {
+    if (category !== 'accounts') return;
+    void accounts;
+    if (accounts.length === 0) return;
+    void refreshOAuthStatus();
   });
 
   onMount(() => {
     let cancelled = false;
     let unsubscribe: (() => void) | null = null;
+    let stopOAuth: (() => void) | null = null;
+    let stopSync: (() => void) | null = null;
+    let stopContacts: (() => void) | null = null;
     void (async () => {
       try {
         const [provs, appInfo] = await Promise.all([backend.listProviders(), backend.appInfo()]);
@@ -447,10 +755,61 @@
       if (cancelled) fn();
       else unsubscribe = fn;
     });
+    void onOAuthEvent((event) => {
+      connectWaiting = false;
+      if (event.error) {
+        connectOk = false;
+        connectMessage = event.error;
+        return;
+      }
+      connectOk = true;
+      connectMessage = `Signed in as ${event.email ?? 'your account'}.`;
+      void (async () => {
+        await onaccountschange();
+        await refreshOAuthStatus();
+      })();
+    }).then((fn) => {
+      if (cancelled) fn();
+      else stopOAuth = fn;
+    });
+    void onSyncEvent((event) => {
+      const report = event.report;
+      accountSyncOk = { ...accountSyncOk, [event.accountId]: !event.error };
+      accountSync = {
+        ...accountSync,
+        [event.accountId]: event.error
+          ? event.error
+          : report
+            ? `${report.fetched} new message${report.fetched === 1 ? '' : 's'} in ${report.folders} folder${report.folders === 1 ? '' : 's'}.`
+            : 'Sync finished.'
+      };
+    }).then((fn) => {
+      if (cancelled) fn();
+      else stopSync = fn;
+    });
+    void onContactsEvent((event) => {
+      if (event.error) {
+        bookOk = false;
+        bookStatus = event.error;
+        return;
+      }
+      bookOk = true;
+      const cards = event.contacts === 1 ? '1 contact' : `${event.contacts} contacts`;
+      const shelves = event.addressBooks === 1 ? '1 address book' : `${event.addressBooks} address books`;
+      bookStatus = `Synced ${cards} from ${shelves}.`;
+      void loadBooks();
+      void loadContacts(contactQuery);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else stopContacts = fn;
+    });
     return () => {
       cancelled = true;
       clearTimeout(contactTimer);
       unsubscribe?.();
+      stopOAuth?.();
+      stopSync?.();
+      stopContacts?.();
     };
   });
 </script>
@@ -495,6 +854,85 @@
           <Icon name="plus" size={14} /> Add account
         </Button>
       </div>
+
+      <h3 class="mt-4 font-display text-sm font-semibold tracking-tight">Provider sign-in</h3>
+      <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+        A mail client cannot ship someone else's OAuth client, so Google and Microsoft sign-in uses a
+        client ID from your own registration; the sign-in itself opens in your browser.
+      </p>
+      <div class="mt-2 divide-y divide-border/50">
+        {#each oauthProviders as entry (entry.id)}
+          <div class="flex flex-wrap items-center gap-2 py-3">
+            <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/40">
+              <ProviderLogo id={entry.id} label={entry.label} size={16} />
+            </span>
+            <span class="w-16 shrink-0 text-[13px] font-medium">{entry.label}</span>
+            <Input
+              value={clientDraft[entry.id] ?? ''}
+              oninput={(e) => (clientDraft = { ...clientDraft, [entry.id]: e.currentTarget.value })}
+              placeholder={entry.placeholder}
+              autocomplete="off"
+              spellcheck="false"
+              aria-label={`${entry.label} OAuth client ID`}
+              class="h-8 min-w-0 flex-1 text-xs"
+            />
+            <Button
+              size="sm"
+              onclick={() => void saveClientId(entry.id)}
+              disabled={!(clientDraft[entry.id] ?? '').trim()}
+            >
+              Save
+            </Button>
+            {#if clientFeedback[entry.id]}
+              <span
+                class={cn(
+                  'min-w-0 text-[11px]',
+                  clientFeedback[entry.id].ok ? 'text-muted-foreground' : 'text-destructive'
+                )}
+                role="status"
+              >
+                {clientFeedback[entry.id].text}
+              </span>
+            {/if}
+          </div>
+        {/each}
+
+        <div class="flex flex-wrap items-center gap-2 py-3">
+          <Input
+            type="email"
+            value={connectEmail}
+            oninput={(e) => (connectEmail = e.currentTarget.value)}
+            placeholder="you@example.com"
+            autocomplete="email"
+            aria-label="Sign-in address"
+            class="h-8 min-w-0 flex-1 text-xs"
+          />
+          <Select
+            value={connectProvider}
+            options={oauthProviders.map((entry) => ({ value: entry.id, label: entry.label }))}
+            onchange={(value) => (connectProvider = value)}
+            ariaLabel="Sign-in provider"
+            class="w-36"
+          />
+          <Button
+            size="sm"
+            onclick={() => void connectAccount()}
+            disabled={connectWaiting || !connectEmail.includes('@')}
+          >
+            {connectWaiting ? 'Waiting for your browser…' : 'Connect'}
+          </Button>
+          {#if connectMessage}
+            <span
+              class={cn('min-w-0 text-[11px]', connectOk ? 'text-muted-foreground' : 'text-destructive')}
+              role="status"
+            >
+              {connectMessage}
+            </span>
+          {/if}
+        </div>
+      </div>
+
+      <div class="my-4 h-px bg-border/60" aria-hidden="true"></div>
 
       {#if protonAccounts.length > 0}
         <p class="mt-3 rounded-lg bg-primary/10 px-3 py-2 text-xs leading-relaxed text-primary">
@@ -568,56 +1006,126 @@
                 {#if account.imapHost}
                   <span class="font-mono">{account.imapHost}:{account.imapPort ?? '—'}</span>
                 {/if}
-                {#if account.hasPassword}
-                  <Badge variant="secondary">Password in keyring</Badge>
-                {:else}
-                  <Badge variant="outline">No password</Badge>
-                {/if}
-
-                {#if passwordFor === account.id}
-                  <Input
-                    type="password"
-                    value={passwordDraft}
-                    oninput={(e) => (passwordDraft = e.currentTarget.value)}
-                    placeholder="App password"
-                    autocomplete="off"
-                    class="h-7 w-44 text-xs"
-                  />
-                  <Button
-                    size="sm"
-                    onclick={() => void savePassword(account.id)}
-                    disabled={!passwordDraft}
-                  >
-                    Save
+                {#if accountOauth[account.id]}
+                  <Badge variant="secondary">Signed in</Badge>
+                  <Button variant="ghost" size="sm" onclick={() => void signOutOAuth(account.id)}>
+                    Sign out
                   </Button>
-                  <Button variant="ghost" size="sm" onclick={() => (passwordFor = null)}>Cancel</Button>
                 {:else}
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onclick={() => {
-                      passwordFor = account.id;
-                      passwordDraft = '';
-                    }}
-                  >
-                    Set password
-                  </Button>
                   {#if account.hasPassword}
+                    <Badge variant="secondary">Password in keyring</Badge>
+                  {:else}
+                    <Badge variant="outline">No password</Badge>
+                  {/if}
+
+                  {#if passwordFor === account.id}
+                    <Input
+                      type="password"
+                      value={passwordDraft}
+                      oninput={(e) => (passwordDraft = e.currentTarget.value)}
+                      placeholder="App password"
+                      autocomplete="off"
+                      class="h-7 w-44 text-xs"
+                    />
+                    <Button
+                      size="sm"
+                      onclick={() => void savePassword(account.id)}
+                      disabled={!passwordDraft}
+                    >
+                      Save
+                    </Button>
+                    <Button variant="ghost" size="sm" onclick={() => (passwordFor = null)}>Cancel</Button>
+                  {:else}
                     <Button
                       variant="ghost"
                       size="sm"
-                      class="hover:text-destructive"
-                      onclick={() => void forgetPassword(account.id)}
+                      onclick={() => {
+                        passwordFor = account.id;
+                        passwordDraft = '';
+                      }}
                     >
-                      Clear
+                      Set password
                     </Button>
+                    {#if account.hasPassword}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        class="hover:text-destructive"
+                        onclick={() => void forgetPassword(account.id)}
+                      >
+                        Clear
+                      </Button>
+                    {/if}
                   {/if}
+                {/if}
+
+                <Button variant="ghost" size="sm" onclick={() => void syncAccount(account.id)}>
+                  <Icon name="refresh" size={13} /> Sync now
+                </Button>
+                {#if accountSync[account.id]}
+                  <span
+                    class={cn(
+                      'min-w-0 text-[11px]',
+                      accountSyncOk[account.id] ? 'text-muted-foreground' : 'text-destructive'
+                    )}
+                    role="status"
+                  >
+                    {accountSync[account.id]}
+                  </span>
                 {/if}
               </div>
             </div>
           {/each}
         {/if}
       </div>
+    </section>
+
+    <div class="my-6 h-px bg-border/60" aria-hidden="true"></div>
+
+    <section class="pt-1">
+      <h2 class="font-display text-base font-semibold tracking-tight">Import mail</h2>
+      <p class="mt-1 text-xs text-muted-foreground">
+        An mbox export from Thunderbird or another mail client imports into the chosen folder.
+      </p>
+
+      {#if browserPreview}
+        <p class="mt-3 text-xs text-muted-foreground">Import needs the desktop build.</p>
+      {:else}
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          <Select
+            value={importAccountId}
+            options={importAccountOptions}
+            onchange={(value) => (importAccountId = value)}
+            ariaLabel="Import account"
+            class="w-48"
+          />
+          <Select
+            value={importRole}
+            options={IMPORT_ROLE_OPTIONS}
+            onchange={(value) => (importRole = value as FolderRole)}
+            ariaLabel="Target folder"
+            class="w-32"
+          />
+          <input
+            type="file"
+            accept=".mbox,.eml,.txt,application/mbox,message/rfc822"
+            class="h-9 text-xs text-muted-foreground file:mr-2 file:h-8 file:cursor-pointer file:rounded-md file:border file:border-input file:bg-transparent file:px-2.5 file:text-xs file:font-medium file:text-foreground hover:file:bg-accent"
+            onchange={(e) => (importFile = e.currentTarget.files?.[0] ?? null)}
+          />
+          <Button
+            size="sm"
+            onclick={() => void runImport()}
+            disabled={!importFile || !importAccountId || importBusy}
+          >
+            Import
+          </Button>
+        </div>
+        {#if importStatus}
+          <p class={cn('mt-3 text-xs', importFailed ? 'text-destructive' : 'text-muted-foreground')}>
+            {importStatus}
+          </p>
+        {/if}
+      {/if}
     </section>
 
     <div class="my-6 h-px bg-border/60" aria-hidden="true"></div>
@@ -780,6 +1288,83 @@
         <Button variant="secondary" size="sm" class="ml-auto shrink-0" onclick={newContact}>
           <Icon name="plus" size={14} /> Add contact
         </Button>
+      </div>
+
+      <div class="mt-4 border-t border-border/60 pt-4">
+        <h3 class="text-[13px] font-medium">Contacts sync</h3>
+        <p class="mt-1 text-xs text-muted-foreground">
+          Pull and edit contacts on a CardDAV server such as iCloud, Fastmail or Nextcloud.
+        </p>
+        {#if browserPreview}
+          <p class="mt-2 text-xs text-muted-foreground">Contacts sync needs the desktop build.</p>
+        {:else}
+          {#if books.length > 0}
+            <div class="mt-2 divide-y divide-border/50">
+              {#each books as book (book.id)}
+                <div class="flex items-center gap-3 py-2">
+                  <div class="min-w-0 flex-1">
+                    <p class="truncate text-[13px]">{book.name}</p>
+                    <p class="truncate text-[11px] text-muted-foreground">{book.url}</p>
+                  </div>
+                  {#if book.accountId != null}
+                    <Button variant="ghost" size="sm" onclick={() => void syncBooks(book.accountId ?? null)}>
+                      Sync now
+                    </Button>
+                    <Button variant="ghost" size="sm" onclick={() => void disconnectBook(book.accountId ?? 0)}>
+                      Disconnect
+                    </Button>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <Select
+              value={bookAccountId}
+              options={accountOptions}
+              onchange={(value) => (bookAccountId = value)}
+              ariaLabel="Account"
+              class="w-40"
+            />
+            <Input
+              placeholder="Address book URL"
+              value={bookUrl}
+              oninput={(e) => (bookUrl = e.currentTarget.value)}
+              class="w-56"
+            />
+            <Input
+              placeholder="Username (optional)"
+              value={bookUsername}
+              oninput={(e) => (bookUsername = e.currentTarget.value)}
+              class="w-40"
+            />
+            <Input
+              type="password"
+              placeholder="Password"
+              value={bookPassword}
+              oninput={(e) => (bookPassword = e.currentTarget.value)}
+              class="w-36"
+            />
+            <Button
+              size="sm"
+              onclick={() => void connectBook()}
+              disabled={bookBusy || !bookAccountId || !bookUrl.trim() || !bookPassword}
+            >
+              Connect
+            </Button>
+            {#if books.length > 0}
+              <Button variant="secondary" size="sm" onclick={() => void syncBooks(null)}>Sync all</Button>
+            {/if}
+          </div>
+          {#if bookStatus}
+            <p
+              class={cn('mt-2 text-xs', bookOk ? 'text-muted-foreground' : 'text-destructive')}
+              role="status"
+            >
+              {bookStatus}
+            </p>
+          {/if}
+        {/if}
       </div>
 
       <div class="relative mt-3">
@@ -970,6 +1555,45 @@
         <span class="text-xs text-muted-foreground">minutes between checks</span>
       </div>
       <p class="mt-2 text-xs text-muted-foreground">Set 0 to turn background sync off.</p>
+
+      <div class="mt-4 h-px bg-border/60" aria-hidden="true"></div>
+
+      <div class="divide-y divide-border/50">
+        <label class="flex cursor-pointer items-start gap-3 py-3">
+          <input
+            type="checkbox"
+            class="mt-0.5 size-4 shrink-0 cursor-pointer accent-primary"
+            checked={idlePush}
+            onchange={(e) => {
+              idlePush = e.currentTarget.checked;
+              void saveIdlePush();
+            }}
+          />
+          <span class="min-w-0">
+            <span class="block text-[13px] font-medium">Push new mail</span>
+            <span class="mt-0.5 block text-[11px] text-muted-foreground">
+              Hold a connection open so mail arrives the moment the server sees it.
+            </span>
+          </span>
+        </label>
+        <label class="flex cursor-pointer items-start gap-3 py-3">
+          <input
+            type="checkbox"
+            class="mt-0.5 size-4 shrink-0 cursor-pointer accent-primary"
+            checked={notifications}
+            onchange={(e) => {
+              notifications = e.currentTarget.checked;
+              void saveNotifications();
+            }}
+          />
+          <span class="min-w-0">
+            <span class="block text-[13px] font-medium">Desktop notifications</span>
+            <span class="mt-0.5 block text-[11px] text-muted-foreground">
+              Desktop notifications for new mail and calendar reminders.
+            </span>
+          </span>
+        </label>
+      </div>
 
       <div class="mt-4 h-px bg-border/60" aria-hidden="true"></div>
 

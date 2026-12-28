@@ -1,11 +1,13 @@
 pub mod caldav;
+pub mod carddav;
 pub mod ics;
 pub mod oauth;
+pub mod vcard;
 
 use mail_parser::MimeHeaders;
 use serde::{Deserialize, Serialize};
 
-use trpn_core::{Account, CalendarEventInput, CalendarSource, FolderRole};
+use trpn_core::{Account, CalendarEventInput, CalendarSource, ContactInput, FolderRole};
 use trpn_store::{NewAttachment, NewMessage, Store, StoreError};
 
 /// How an account authenticates: a password (or app password), or an OAuth2 access token.
@@ -188,7 +190,6 @@ pub fn parse_message(raw: &[u8], flags: &[String]) -> Option<ParsedMessage> {
 fn invite_part(parsed: &mail_parser::Message<'_>) -> Option<String> {
     parsed
         .attachments()
-        .into_iter()
         .find(|part| mime_for_part(part) == "text/calendar")
         .map(|part| String::from_utf8_lossy(part.contents()).to_string())
         .filter(|payload| payload.contains("BEGIN:VEVENT"))
@@ -198,7 +199,6 @@ fn invite_part(parsed: &mail_parser::Message<'_>) -> Option<String> {
 pub fn attachment_parts(parsed: &mail_parser::Message<'_>) -> Vec<ParsedAttachment> {
     parsed
         .attachments()
-        .into_iter()
         .enumerate()
         .map(|(index, part)| {
             let filename = part
@@ -536,22 +536,116 @@ pub fn push_calendar_event(
 
 /// Remove one event from its collection.
 pub fn delete_calendar_event(
-    store: &Store,
-    source: &CalendarSource,
+    href: &str,
+    etag: Option<&str>,
     username: &str,
     password: &str,
-    event_id: i64,
 ) -> Result<(), MailError> {
-    if source.url.is_none() {
-        return Ok(());
+    caldav::delete_resource(href, username, password, etag)
+}
+
+/// What one contacts sync pass changed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactSyncReport {
+    pub address_books: usize,
+    pub contacts: usize,
+    pub removed: usize,
+}
+
+/// Pull every CardDAV address book reachable from an account's contacts URL into the store.
+pub fn sync_contacts(
+    store: &Store,
+    account: &Account,
+    url: &str,
+    username: &str,
+    password: &str,
+) -> Result<ContactSyncReport, MailError> {
+    let mut report = ContactSyncReport::default();
+    for book in carddav::discover(url, username, password)? {
+        store.add_address_book(Some(account.id), &book.name, &book.href, Some(username))?;
+        let resources = carddav::fetch_cards(&book.href, username, password)?;
+        let mut live: Vec<String> = Vec::new();
+        for resource in &resources {
+            live.push(resource.href.clone());
+            for card in vcard::parse_cards(&resource.data) {
+                store.upsert_dav_contact(
+                    account.id,
+                    &resource.href,
+                    resource.etag.as_deref(),
+                    &ContactInput {
+                        id: None,
+                        uid: Some(card.uid),
+                        name: card.name,
+                        email: card.email,
+                        organization: card.organization,
+                        notes: card.notes,
+                    },
+                )?;
+                report.contacts += 1;
+            }
+        }
+        for id in store.stale_contact_ids(account.id, &live)? {
+            store.delete_contact(id)?;
+            report.removed += 1;
+        }
+        report.address_books += 1;
     }
-    let Some(stored) = store.stored_event(event_id)? else {
-        return Ok(());
-    };
-    let Some(href) = stored.href else {
-        return Ok(());
-    };
-    caldav::delete_resource(&href, username, password, stored.etag.as_deref())
+    Ok(report)
+}
+
+/// Upload one contact to its address book, creating it or replacing the stored copy.
+pub fn push_contact(
+    store: &Store,
+    href_url: &str,
+    account_id: i64,
+    username: &str,
+    password: &str,
+    contact_id: i64,
+) -> Result<(), MailError> {
+    let contact = store
+        .contact(contact_id)?
+        .ok_or_else(|| MailError::Config(format!("unknown contact {contact_id}")))?;
+    let stored = store.stored_contact(contact_id)?;
+    let uid = stored
+        .as_ref()
+        .and_then(|stored| stored.uid.clone())
+        .unwrap_or_else(|| format!("trpn-{contact_id}@trpn.mail"));
+    let payload = vcard::build_card(&vcard::VCard {
+        uid: uid.clone(),
+        name: contact.name.clone(),
+        email: contact.email.clone(),
+        organization: contact.organization.clone(),
+        notes: contact.notes.clone(),
+    });
+    let href = stored
+        .as_ref()
+        .and_then(|stored| stored.href.clone())
+        .unwrap_or_else(|| {
+            format!(
+                "{}{}.vcf",
+                trailing_slash(href_url),
+                uid.replace(['/', '\\', ' ', ':'], "-")
+            )
+        });
+    let etag = stored.as_ref().and_then(|stored| stored.etag.clone());
+    let new_etag = carddav::put_card(&href, username, password, &payload, etag.as_deref())?;
+    store.set_contact_href(contact_id, &href, new_etag.as_deref())?;
+    store.set_contact_account(contact_id, account_id, &uid)?;
+    Ok(())
+}
+
+/// Remove one contact from its address book.
+///
+/// The store is taken for symmetry with the other writers; callers remove the row locally first,
+/// so the contact is addressed by the href and validator read before that.
+pub fn delete_dav_contact(
+    href: &str,
+    username: &str,
+    password: &str,
+    etag: Option<&str>,
+) -> Result<(), MailError> {
+    carddav::delete_resource(href, username, password, etag)
 }
 
 /// Read flags for the newest cached messages so reads and stars made elsewhere show up here.
@@ -714,37 +808,23 @@ pub struct ImportReport {
 /// A message starts at a line beginning with `From ` and ends before the next one; the
 /// `>From ` escaping mboxrd writers use is undone as each message is copied out.
 pub fn split_mbox(input: &[u8]) -> Vec<Vec<u8>> {
-    let text = String::from_utf8_lossy(input);
     let mut messages: Vec<Vec<u8>> = Vec::new();
-    let mut current: Vec<String> = Vec::new();
-    let mut started = false;
+    let mut current: Vec<u8> = Vec::new();
 
-    for line in text.split_inclusive('\n') {
-        let is_separator = line.starts_with("From ") && !line.trim_end().is_empty();
-        if is_separator {
-            if started && !current.is_empty() {
-                messages.push(current.join("").into_bytes());
+    for line in input.split_inclusive(|byte| *byte == b'\n') {
+        if line.starts_with(b"From ") {
+            if !current.is_empty() {
+                messages.push(std::mem::take(&mut current));
             }
-            current = Vec::new();
-            started = true;
             continue;
         }
-        if !started {
-            // A bare .eml file has no separator line; treat the whole input as one message.
-            started = true;
-        }
-        if let Some(unescaped) = line.strip_prefix(">From ") {
-            let mut line = String::from("From ");
-            line.push_str(unescaped);
-            current.push(line);
-            continue;
-        }
-        current.push(line.to_string());
+        // A bare .eml file has no separator line, so the whole input becomes one message.
+        let escaped = line.starts_with(b">From ");
+        current.extend_from_slice(if escaped { &line[1..] } else { line });
     }
-    if started && !current.is_empty() {
-        messages.push(current.join("").into_bytes());
+    if !current.is_empty() {
+        messages.push(current);
     }
-    messages.retain(|message| !message.is_empty());
     messages
 }
 

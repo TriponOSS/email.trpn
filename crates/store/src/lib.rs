@@ -7,11 +7,13 @@ use trpn_core::{
 };
 
 mod calendar;
+mod dav_contacts;
 mod people;
 mod rules;
 mod settings;
 
 pub use calendar::StoredEvent;
+pub use dav_contacts::{AddressBookSource, StoredContact};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -262,6 +264,23 @@ ALTER TABLE messages ADD COLUMN calendar_invite TEXT;
 CREATE INDEX idx_events_calendar_start ON events(calendar_id, starts_at);
 "#;
 
+const MIGRATION_004: &str = r#"
+ALTER TABLE contacts ADD COLUMN uid TEXT;
+ALTER TABLE contacts ADD COLUMN account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE;
+ALTER TABLE contacts ADD COLUMN dav_href TEXT;
+ALTER TABLE contacts ADD COLUMN dav_etag TEXT;
+
+CREATE INDEX idx_contacts_dav ON contacts(account_id, dav_href);
+
+CREATE TABLE address_books (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL,
+    username TEXT
+);
+"#;
+
 pub use settings::OutboxItem;
 
 /// Row payload for inserting attachment metadata discovered while parsing a message.
@@ -311,6 +330,12 @@ impl Store {
         Self::init(conn)
     }
 
+    /// A second connection to the same database file, so long-running work never holds up
+    /// callers of this one. An in-memory store has no file to share.
+    pub fn reopen(&self) -> Result<Self, StoreError> {
+        Self::open(self.conn.path().unwrap_or_default())
+    }
+
     pub fn open_in_memory() -> Result<Self, StoreError> {
         let conn = Connection::open_in_memory()?;
         Self::init(conn)
@@ -340,6 +365,10 @@ impl Store {
         if version < 3 {
             self.conn.execute_batch(MIGRATION_003)?;
             self.conn.pragma_update(None, "user_version", 3)?;
+        }
+        if version < 4 {
+            self.conn.execute_batch(MIGRATION_004)?;
+            self.conn.pragma_update(None, "user_version", 4)?;
         }
         Ok(())
     }
@@ -1266,7 +1295,7 @@ fn fts_query(query: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use trpn_core::CalendarEventInput;
+    use trpn_core::{CalendarEventInput, ContactInput};
 
     use super::*;
 
@@ -1799,5 +1828,128 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stale, vec![id]);
+    }
+
+    fn contact_input(name: &str, email: &str) -> ContactInput {
+        ContactInput {
+            id: None,
+            uid: None,
+            name: name.to_string(),
+            email: email.to_string(),
+            organization: None,
+            notes: None,
+        }
+    }
+
+    #[test]
+    fn carddav_contacts_upsert_on_href_and_uid() {
+        let store = Store::open_in_memory().unwrap();
+        let account = store
+            .add_account("mara@example.com", "Mara", "custom", &AccountKind::Imap, None)
+            .unwrap();
+        let input = ContactInput {
+            uid: Some("solveig@example.com".to_string()),
+            organization: Some("Nordlys Studio".to_string()),
+            ..contact_input("Solveig Berg", "Solveig@Example.com")
+        };
+        let href = "https://dav.example.com/books/default/solveig.vcf";
+        let id = store
+            .upsert_dav_contact(account.id, href, Some("\"v1\""), &input)
+            .unwrap();
+
+        // The same href pulled again updates in place instead of duplicating.
+        let again = store
+            .upsert_dav_contact(
+                account.id,
+                href,
+                Some("\"v2\""),
+                &ContactInput {
+                    name: "Solveig Bergstrom".to_string(),
+                    ..input.clone()
+                },
+            )
+            .unwrap();
+        assert_eq!(again, id);
+        assert_eq!(store.contacts().unwrap().len(), 1);
+        assert_eq!(store.contacts().unwrap()[0].name, "Solveig Bergstrom");
+        assert_eq!(store.contacts().unwrap()[0].email, "solveig@example.com");
+
+        let stored = store.stored_contact(id).unwrap().unwrap();
+        assert_eq!(stored.account_id, Some(account.id));
+        assert_eq!(stored.uid.as_deref(), Some("solveig@example.com"));
+        assert_eq!(stored.href.as_deref(), Some(href));
+        assert_eq!(stored.etag.as_deref(), Some("\"v2\""));
+        assert_eq!(store.dav_contacts(account.id).unwrap().len(), 1);
+
+        // A card the server moved is matched by UID even when its href changed.
+        store
+            .upsert_dav_contact(
+                account.id,
+                "https://dav.example.com/books/default/solveig-2.vcf",
+                None,
+                &input,
+            )
+            .unwrap();
+        assert_eq!(store.contacts().unwrap().len(), 1);
+        assert_eq!(
+            store.stored_contact(id).unwrap().unwrap().href.as_deref(),
+            Some("https://dav.example.com/books/default/solveig-2.vcf")
+        );
+
+        let stale = store
+            .stale_contact_ids(
+                account.id,
+                &["https://dav.example.com/books/default/other.vcf".to_string()],
+            )
+            .unwrap();
+        assert_eq!(stale, vec![id]);
+    }
+
+    #[test]
+    fn carddav_contacts_reject_a_malformed_address() {
+        let store = Store::open_in_memory().unwrap();
+        let account = store
+            .add_account("mara@example.com", "Mara", "custom", &AccountKind::Imap, None)
+            .unwrap();
+        let outcome = store.upsert_dav_contact(
+            account.id,
+            "https://dav.example.com/books/default/nobody.vcf",
+            None,
+            &contact_input("Nobody", "not-an-address"),
+        );
+        assert!(matches!(outcome, Err(StoreError::Invalid(_))));
+        assert!(store.contacts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn carddav_address_books_upsert_on_url() {
+        let store = Store::open_in_memory().unwrap();
+        let account = store
+            .add_account("mara@example.com", "Mara", "custom", &AccountKind::Imap, None)
+            .unwrap();
+        let book = store
+            .add_address_book(
+                Some(account.id),
+                "Contacts",
+                "https://dav.example.com/books/default/",
+                Some("mara@example.com"),
+            )
+            .unwrap();
+        let again = store
+            .add_address_book(
+                Some(account.id),
+                "Personal",
+                "https://dav.example.com/books/default/",
+                Some("mara@example.com"),
+            )
+            .unwrap();
+        assert_eq!(again.id, book.id);
+        assert_eq!(store.address_book_sources().unwrap().len(), 1);
+        assert_eq!(
+            store.address_book_source(account.id).unwrap().unwrap().name,
+            "Personal"
+        );
+        store.remove_address_books(account.id).unwrap();
+        assert!(store.address_book_sources().unwrap().is_empty());
     }
 }

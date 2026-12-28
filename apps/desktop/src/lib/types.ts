@@ -154,6 +154,14 @@ export interface CalendarSource {
   syncToken: string | null;
 }
 
+/** One CardDAV address book connected for an account. */
+export interface AddressBookInfo {
+  id: number;
+  accountId: number | null;
+  name: string;
+  url: string;
+}
+
 export interface CalendarEventInput {
   id: number | null;
   calendarId: number;
@@ -175,6 +183,20 @@ export interface ConnectCalendarInput {
   url: string;
   username: string | null;
   password: string;
+}
+
+export interface ConnectContactsInput {
+  accountId: number;
+  url: string;
+  username: string | null;
+  password: string;
+}
+
+export interface ContactSyncEvent {
+  accountId: number | null;
+  addressBooks: number;
+  contacts: number;
+  error: string | null;
 }
 
 export interface OAuthStartInput {

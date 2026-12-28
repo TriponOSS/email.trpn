@@ -8,6 +8,7 @@
   import NotesView from './lib/NotesView.svelte';
   import SettingsView from './lib/SettingsView.svelte';
   import AddAccountDialog from './lib/AddAccountDialog.svelte';
+  import CommandPalette from './lib/CommandPalette.svelte';
   import { backend, browserPreview } from './lib/backend';
   import type { Account, AppInfo, ProviderPreset, ViewId } from './lib/types';
 
@@ -18,6 +19,8 @@
   let activeAccountId = $state<number | null>(null);
   let providers = $state<ProviderPreset[]>([]);
   let showAddAccount = $state(false);
+  let paletteOpen = $state(false);
+  let mailSearchTerm = $state<string | null>(null);
   let instant = $state(false);
 
   async function refreshAccounts() {
@@ -85,9 +88,15 @@
     };
     const onKeydown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      if (event.key === 'k' || event.key === 'K') {
+        event.preventDefault();
+        if (!showAddAccount) paletteOpen = !paletteOpen;
+        return;
+      }
       const target = shortcuts[event.key];
       if (!target) return;
       event.preventDefault();
+      if (paletteOpen) return;
       view = target;
     };
     window.addEventListener('keydown', onKeydown);
@@ -119,8 +128,10 @@
             <MailView
               {accounts}
               {activeAccountId}
+              searchTerm={mailSearchTerm}
               onaccountchange={switchAccount}
               onaddaccount={() => (showAddAccount = true)}
+              onsearchconsumed={() => (mailSearchTerm = null)}
             />
           {:else if view === 'calendar'}
             <CalendarView />
@@ -142,6 +153,20 @@
     </main>
   </div>
 </div>
+
+{#if paletteOpen}
+  <CommandPalette
+    {instant}
+    onclose={() => (paletteOpen = false)}
+    onnavigate={(next) => (view = next)}
+    onthemetoggle={() => applyTheme(theme === 'dark' ? 'light' : 'dark')}
+    onaddaccount={() => (showAddAccount = true)}
+    onsearch={(term) => {
+      mailSearchTerm = term;
+      view = 'mail';
+    }}
+  />
+{/if}
 
 {#if showAddAccount}
   <AddAccountDialog

@@ -32,11 +32,21 @@
   interface Props {
     accounts: Account[];
     activeAccountId: number | null;
+    /** Search handed over by the command palette; consumed once applied. */
+    searchTerm?: string | null;
     onaccountchange: (id: number) => void;
     onaddaccount: () => void;
+    onsearchconsumed?: () => void;
   }
 
-  let { accounts, activeAccountId, onaccountchange, onaddaccount }: Props = $props();
+  let {
+    accounts,
+    activeAccountId,
+    searchTerm = null,
+    onaccountchange,
+    onaddaccount,
+    onsearchconsumed
+  }: Props = $props();
 
   let scope = $state<'all' | number>('all');
   let folders = $state<Folder[]>([]);
@@ -723,6 +733,15 @@
       })();
     }, 160);
   }
+
+  // A search handed over by the command palette runs through the same debounced path a typed
+  // query uses, then reports back so the parent can clear the term.
+  $effect(() => {
+    const term = searchTerm;
+    if (term === null || term === undefined || term.trim() === '') return;
+    onSearchInput(term);
+    onsearchconsumed?.();
+  });
 
   function onRowKeydown(event: KeyboardEvent, summary: MessageSummary) {
     if (event.key === 'Enter' || event.key === ' ') {

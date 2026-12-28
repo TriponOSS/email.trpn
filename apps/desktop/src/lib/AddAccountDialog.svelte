@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { backend, onCheckEvent } from './backend';
+  import { onDestroy, onMount } from 'svelte';
+  import { backend, onCheckEvent, onOAuthEvent } from './backend';
   import type { Account, ProviderPreset } from './types';
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
@@ -32,6 +33,10 @@
   let testing = $state(false);
   let checkMessage = $state<string | null>(null);
   let checkOk = $state(false);
+  let appPasswordMode = $state(false);
+  let oauthWaiting = $state(false);
+  let oauthMessage = $state<string | null>(null);
+  let oauthError = $state<string | null>(null);
 
   const selected = $derived(providers.find((p) => p.id === provider) ?? null);
 
@@ -57,6 +62,16 @@
     return 'Password';
   });
 
+  const isOauth = $derived(selected?.auth === 'oauth2');
+  const browserPath = $derived(isOauth && !appPasswordMode);
+
+  const providerName = $derived.by(() => {
+    if (!selected) return '';
+    if (selected.id === 'google') return 'Google';
+    if (selected.id === 'microsoft') return 'Microsoft';
+    return selected.label;
+  });
+
   $effect(() => {
     let unlisten: (() => void) | undefined;
     void onCheckEvent((event) => {
@@ -75,6 +90,68 @@
       unlisten?.();
     };
   });
+
+  function handleOAuthEvent(event: { accountId: number | null; provider: string; error: string | null }) {
+    if (!oauthWaiting || event.provider !== selected?.id) return;
+    oauthWaiting = false;
+    oauthMessage = null;
+    if (event.error) {
+      oauthError = event.error;
+      return;
+    }
+    void (async () => {
+      try {
+        const accounts = await backend.listAccounts();
+        const created =
+          event.accountId === null
+            ? (accounts.at(-1) ?? null)
+            : (accounts.find((account) => account.id === event.accountId) ?? null);
+        if (!created) {
+          oauthError = 'Sign-in finished, but the account could not be read back.';
+          return;
+        }
+        oncreated(created);
+        onclose();
+      } catch (err) {
+        oauthError = err instanceof Error ? err.message : String(err);
+      }
+    })();
+  }
+
+  let stopOAuth: (() => void) | null = null;
+  let disposed = false;
+
+  onMount(() => {
+    void onOAuthEvent(handleOAuthEvent).then((off) => {
+      if (disposed) off();
+      else stopOAuth = off;
+    });
+  });
+
+  onDestroy(() => {
+    disposed = true;
+    stopOAuth?.();
+    stopOAuth = null;
+  });
+
+  async function signIn() {
+    if (oauthWaiting || !selected || !emailValid) return;
+    oauthWaiting = true;
+    oauthError = null;
+    oauthMessage = 'Waiting for your browser…';
+    try {
+      await backend.startOAuth({
+        accountId: null,
+        provider: selected.id,
+        email: email.trim(),
+        displayName: null
+      });
+    } catch (err) {
+      oauthWaiting = false;
+      oauthMessage = null;
+      oauthError = err instanceof Error ? err.message : String(err);
+    }
+  }
 
   async function testConnection() {
     if (testing || !imapHost.trim()) return;
@@ -104,6 +181,10 @@
     smtpPort = preset.smtpPort ? String(preset.smtpPort) : '';
     username = '';
     manualOpen = preset.imapHost === null;
+    appPasswordMode = false;
+    oauthWaiting = false;
+    oauthMessage = null;
+    oauthError = null;
   });
 
   function chooseProvider(id: string) {
@@ -234,115 +315,178 @@
           </div>
         {/if}
 
-        <label class="block">
-          <span class="mb-1.5 block text-xs font-medium">Email address</span>
-          <Input
-            type="email"
-            value={email}
-            oninput={(e) => (email = e.currentTarget.value)}
-            placeholder="you@example.com"
-            autocomplete="email"
-          />
-        </label>
+        {#if browserPath}
+          <label class="block">
+            <span class="mb-1.5 block text-xs font-medium">Email address</span>
+            <Input
+              type="email"
+              value={email}
+              oninput={(e) => (email = e.currentTarget.value)}
+              placeholder="you@example.com"
+              autocomplete="email"
+            />
+          </label>
 
-        <label class="block">
-          <span class="mb-1.5 block text-xs font-medium">Display name</span>
-          <Input
-            value={displayName}
-            oninput={(e) => (displayName = e.currentTarget.value)}
-            placeholder="Optional"
-            autocomplete="name"
-          />
-        </label>
+          <div class="flex flex-wrap items-center gap-2">
+            <Button size="sm" onclick={() => void signIn()} disabled={oauthWaiting || !emailValid}>
+              {oauthWaiting ? 'Waiting for your browser…' : `Sign in with ${providerName}`}
+            </Button>
+            {#if oauthMessage}
+              <span class="min-w-0 flex-1 text-[11px] text-muted-foreground" role="status">
+                {oauthMessage}
+              </span>
+            {/if}
+          </div>
 
-        <label class="block">
-          <span class="mb-1.5 block text-xs font-medium">Password</span>
-          <Input
-            type="password"
-            value={password}
-            oninput={(e) => (password = e.currentTarget.value)}
-            placeholder={passwordHint}
-            autocomplete="current-password"
-          />
-        </label>
+          <p class="text-xs leading-relaxed text-muted-foreground">
+            {providerName} opens in your browser; the account is added here once the sign-in comes back.
+            The OAuth client ID comes from your own {providerName} registration, saved in Settings.
+          </p>
 
-        <div>
           <button
             type="button"
-            class="flex w-full cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-            onclick={() => (manualOpen = !manualOpen)}
-            aria-expanded={manualOpen}
+            class="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            onclick={() => {
+              appPasswordMode = true;
+              oauthError = null;
+              oauthMessage = null;
+            }}
           >
-            <Icon name={manualOpen ? 'chevronUp' : 'chevronDown'} size={13} />
-            Server settings
+            <Icon name="chevronRight" size={13} />
+            Use an app password instead
           </button>
+        {/if}
 
-          {#if manualOpen}
-            <div class="mt-2 space-y-2 rounded-lg bg-muted/30 p-3">
-              <div class="grid grid-cols-[minmax(0,1fr)_72px] gap-2">
+        {#if !browserPath}
+          <label class="block">
+            <span class="mb-1.5 block text-xs font-medium">Email address</span>
+            <Input
+              type="email"
+              value={email}
+              oninput={(e) => (email = e.currentTarget.value)}
+              placeholder="you@example.com"
+              autocomplete="email"
+            />
+          </label>
+
+          <label class="block">
+            <span class="mb-1.5 block text-xs font-medium">Display name</span>
+            <Input
+              value={displayName}
+              oninput={(e) => (displayName = e.currentTarget.value)}
+              placeholder="Optional"
+              autocomplete="name"
+            />
+          </label>
+
+          <label class="block">
+            <span class="mb-1.5 block text-xs font-medium">Password</span>
+            <Input
+              type="password"
+              value={password}
+              oninput={(e) => (password = e.currentTarget.value)}
+              placeholder={passwordHint}
+              autocomplete="current-password"
+            />
+          </label>
+
+          <div>
+            <button
+              type="button"
+              class="flex w-full cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              onclick={() => (manualOpen = !manualOpen)}
+              aria-expanded={manualOpen}
+            >
+              <Icon name={manualOpen ? 'chevronUp' : 'chevronDown'} size={13} />
+              Server settings
+            </button>
+
+            {#if manualOpen}
+              <div class="mt-2 space-y-2 rounded-lg bg-muted/30 p-3">
+                <div class="grid grid-cols-[minmax(0,1fr)_72px] gap-2">
+                  <label class="block">
+                    <span class="mb-1 block text-[11px] text-muted-foreground">IMAP host</span>
+                    <Input
+                      value={imapHost}
+                      oninput={(e) => (imapHost = e.currentTarget.value)}
+                      placeholder="imap.example.com"
+                      autocomplete="off"
+                      spellcheck="false"
+                      class="h-8 text-xs"
+                    />
+                  </label>
+                  <label class="block">
+                    <span class="mb-1 block text-[11px] text-muted-foreground">Port</span>
+                    <Input
+                      value={imapPort}
+                      oninput={(e) => (imapPort = e.currentTarget.value)}
+                      placeholder="993"
+                      autocomplete="off"
+                      class="h-8 text-xs"
+                    />
+                  </label>
+                </div>
+                <div class="grid grid-cols-[minmax(0,1fr)_72px] gap-2">
+                  <label class="block">
+                    <span class="mb-1 block text-[11px] text-muted-foreground">SMTP host</span>
+                    <Input
+                      value={smtpHost}
+                      oninput={(e) => (smtpHost = e.currentTarget.value)}
+                      placeholder="smtp.example.com"
+                      autocomplete="off"
+                      spellcheck="false"
+                      class="h-8 text-xs"
+                    />
+                  </label>
+                  <label class="block">
+                    <span class="mb-1 block text-[11px] text-muted-foreground">Port</span>
+                    <Input
+                      value={smtpPort}
+                      oninput={(e) => (smtpPort = e.currentTarget.value)}
+                      placeholder="465"
+                      autocomplete="off"
+                      class="h-8 text-xs"
+                    />
+                  </label>
+                </div>
                 <label class="block">
-                  <span class="mb-1 block text-[11px] text-muted-foreground">IMAP host</span>
+                  <span class="mb-1 block text-[11px] text-muted-foreground">Login name (optional)</span>
                   <Input
-                    value={imapHost}
-                    oninput={(e) => (imapHost = e.currentTarget.value)}
-                    placeholder="imap.example.com"
-                    autocomplete="off"
-                    spellcheck="false"
-                    class="h-8 text-xs"
-                  />
-                </label>
-                <label class="block">
-                  <span class="mb-1 block text-[11px] text-muted-foreground">Port</span>
-                  <Input
-                    value={imapPort}
-                    oninput={(e) => (imapPort = e.currentTarget.value)}
-                    placeholder="993"
+                    value={username}
+                    oninput={(e) => (username = e.currentTarget.value)}
+                    placeholder={email || 'you@example.com'}
                     autocomplete="off"
                     class="h-8 text-xs"
                   />
                 </label>
               </div>
-              <div class="grid grid-cols-[minmax(0,1fr)_72px] gap-2">
-                <label class="block">
-                  <span class="mb-1 block text-[11px] text-muted-foreground">SMTP host</span>
-                  <Input
-                    value={smtpHost}
-                    oninput={(e) => (smtpHost = e.currentTarget.value)}
-                    placeholder="smtp.example.com"
-                    autocomplete="off"
-                    spellcheck="false"
-                    class="h-8 text-xs"
-                  />
-                </label>
-                <label class="block">
-                  <span class="mb-1 block text-[11px] text-muted-foreground">Port</span>
-                  <Input
-                    value={smtpPort}
-                    oninput={(e) => (smtpPort = e.currentTarget.value)}
-                    placeholder="465"
-                    autocomplete="off"
-                    class="h-8 text-xs"
-                  />
-                </label>
-              </div>
-              <label class="block">
-                <span class="mb-1 block text-[11px] text-muted-foreground">Login name (optional)</span>
-                <Input
-                  value={username}
-                  oninput={(e) => (username = e.currentTarget.value)}
-                  placeholder={email || 'you@example.com'}
-                  autocomplete="off"
-                  class="h-8 text-xs"
-                />
-              </label>
-            </div>
+            {/if}
+          </div>
+
+          {#if selected?.notes}
+            <p class="rounded-lg bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground">
+              {selected.notes}
+            </p>
           {/if}
-        </div>
 
-        {#if selected?.notes}
-          <p class="rounded-lg bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground">
-            {selected.notes}
-          </p>
+          {#if isOauth}
+            <button
+              type="button"
+              class="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              onclick={() => {
+                appPasswordMode = false;
+                oauthError = null;
+                oauthMessage = null;
+              }}
+            >
+              <Icon name="chevronLeft" size={13} />
+              Use browser sign-in instead
+            </button>
+          {/if}
+        {/if}
+
+        {#if oauthError}
+          <p class="text-xs text-destructive" role="alert">{oauthError}</p>
         {/if}
       </div>
     {:else}
@@ -435,7 +579,9 @@
       {#if step === 1}
         <Button size="sm" onclick={onclose} variant="outline">Cancel</Button>
       {:else if step === 2}
-        <Button size="sm" onclick={() => (step = 3)} disabled={!emailValid}>Next</Button>
+        {#if !browserPath}
+          <Button size="sm" onclick={() => (step = 3)} disabled={!emailValid}>Next</Button>
+        {/if}
       {:else}
         <Button size="sm" onclick={() => void submit()} disabled={saving || !emailValid}>
           {saving ? 'Saving…' : 'Save account'}

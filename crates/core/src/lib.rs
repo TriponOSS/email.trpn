@@ -395,10 +395,23 @@ pub struct Contact {
 #[serde(rename_all = "camelCase")]
 pub struct ContactInput {
     pub id: Option<i64>,
+    /// vCard UID, set for contacts that came from or go to a CardDAV server.
+    #[serde(default)]
+    pub uid: Option<String>,
     pub name: String,
     pub email: String,
     pub organization: Option<String>,
     pub notes: Option<String>,
+}
+
+/// One CardDAV address book connected for an account.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AddressBookInfo {
+    pub id: i64,
+    pub account_id: Option<i64>,
+    pub name: String,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
