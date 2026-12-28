@@ -14,7 +14,7 @@ import type {
   MailSort,
   ProviderPreset
 } from './types';
-import { createMockBackend } from './mock';
+import { createBrowserBackend } from './browserBackend';
 
 export interface AddAccountInput {
   email: string;
@@ -54,8 +54,8 @@ export interface Backend {
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
-/** True when the UI runs in a plain browser against the sample-data mock. */
-export const demoMode = !isTauri;
+/** True when the UI runs in a plain browser without the Rust store behind it. */
+export const browserPreview = !isTauri;
 
 const tauriBackend: Backend = {
   appInfo: () => invoke<AppInfo>('app_info'),
@@ -81,4 +81,4 @@ const tauriBackend: Backend = {
   listEvents: () => invoke<CalendarEvent[]>('list_events')
 };
 
-export const backend: Backend = isTauri ? tauriBackend : createMockBackend();
+export const backend: Backend = isTauri ? tauriBackend : createBrowserBackend();

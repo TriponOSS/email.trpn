@@ -7,14 +7,14 @@
 
   interface Props {
     view: ViewId;
-    demo: boolean;
+    preview: boolean;
     version: string;
     theme: 'light' | 'dark';
     onviewchange: (view: ViewId) => void;
     ontheme: () => void;
   }
 
-  let { view, demo, version, theme, onviewchange, ontheme }: Props = $props();
+  let { view, preview, version, theme, onviewchange, ontheme }: Props = $props();
 
   const nav: Array<{ id: ViewId; icon: string; label: string; key: string }> = [
     { id: 'mail', icon: 'mail', label: 'Mail', key: 'Ctrl+1' },
@@ -46,8 +46,8 @@
   </nav>
 
   <div class="ml-auto flex shrink-0 items-center gap-2">
-    {#if demo}
-      <Badge variant="outline" title="Browser preview with sample data">Demo data</Badge>
+    {#if preview}
+      <Badge variant="outline" title="Browser preview without the desktop store">No store</Badge>
     {/if}
     <span class="hidden text-xs text-muted-foreground lg:inline">v{version}</span>
     <Button

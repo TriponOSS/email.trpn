@@ -1,38 +1,124 @@
+<div align="center">
+
 # trpn.mail
 
-Fast native desktop mail client (Tauri 2 + Rust core + Svelte 5), with calendar and notes.
-Not Electron: UI renders in the system WebView, backend is Rust + SQLite.
+**A fast, local-first desktop mail client — mail, calendar, and notes in one native shell.**
 
-## Constraints
+[![CI](https://github.com/TriponOSS/email.trpn/actions/workflows/ci.yml/badge.svg)](https://github.com/TriponOSS/email.trpn/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-3da639.svg)](LICENSE)
+[![Tauri 2](https://img.shields.io/badge/Tauri-2-24c8db.svg)](https://tauri.app)
+[![Rust](https://img.shields.io/badge/Rust-stable-b7410e.svg)](https://www.rust-lang.org)
+[![Svelte 5](https://img.shields.io/badge/Svelte-5-ff3e00.svg)](https://svelte.dev)
 
-- Rust is built **only in GitHub Actions** (`cargo` is not run on the owner's workstation).
+</div>
 
-## Layout
+trpn.mail is **not Electron**. The UI is rendered by the system WebView through Tauri, the data
+layer is Rust with SQLite on your disk, and the whole thing is built to stay small, quick, and
+quiet: no telemetry, no cloud account, no background uploads.
 
-- `crates/core` — domain types and the provider catalog (`google`, `microsoft`, `proton`,
-  `proton-bridge`, `icloud`, `fastmail`, `yahoo`, `zoho`, `gmx`, `mailbox-org`, `posteo`, `custom`).
-- `crates/store` — SQLite (WAL + FTS5) schema and storage layer, unit tests.
-- `apps/desktop/src-tauri` — Tauri shell and IPC commands.
-- `apps/desktop/src` — Svelte 5 UI (Heming font, dark default, shadcn-style tokens/components).
-- `.github/workflows/ci.yml` — UI typecheck/build, Rust fmt/clippy/test, Linux deb package.
+```
+┌─ sidebar ─┐┌───────── list ─────────┐┌──────── reader ────────┐
+│ inboxes   ││ account · inbox · sort ││ reply / reply-all / fwd │
+│ folders   ││ message rows           ││ sanitised body + files  │
+│ + action  ││                        ││                        │
+└───────────┘└────────────────────────┘└────────────────────────┘
+```
 
-## Dev workflow
+## Highlights
+
+- **Combined inbox** across every account, with per-account and per-folder selectors and
+  sortable streams (newest, sender, account).
+- **Compose, reply, reply-all, and forward** in a floating composer tab that can be minimised;
+  drafts are stored locally in each account's Drafts folder.
+- **Provider catalogue** for Google, Microsoft Outlook/365, Proton (free plan and Bridge),
+  iCloud, Fastmail, Yahoo, Zoho, GMX, mailbox.org, Posteo, and any custom IMAP/SMTP server.
+- **Notes** as a card grid with a focused editor, pinned items, and local persistence.
+- **Calendar** month grid with an agenda in the sidebar and per-calendar colour legend.
+- **Settings** categorised in the sidebar: appearance, accounts, provider reference, about.
+- **Keyboard-first**: `Ctrl+1…4` for mail, calendar, notes, settings.
+- Dark theme by default, light theme one click away, reduced-motion respected.
+
+## Design language
+
+| Area | Choice |
+| --- | --- |
+| Type | **Sora** for text, **Heming** for titles and the wordmark (both bundled, OFL-friendly) |
+| Shell | Borderless cards with soft depth, `rounded-lg` surfaces, flat message list over the layout surface |
+| Tokens | shadcn-style CSS variables (`--background`, `--card`, `--primary`, …) with a dark-first palette |
+| Icons | [Lucide](https://lucide.dev) exclusively |
+| Motion | View transitions on tab switches, animated sidebar collapse, `prefers-reduced-motion` honoured |
+
+## Architecture
+
+```
+crates/core        domain types + provider catalogue (unit-tested)
+crates/store       SQLite schema, queries, FTS5 search (unit-tested)
+apps/desktop/
+  src-tauri        Tauri shell, IPC commands, blocking store access
+  src              Svelte 5 + TypeScript UI, mock backend for browser work
+.github/workflows  UI typecheck/build, Rust fmt + clippy + tests, deb packaging
+```
+
+- **Store**: SQLite in WAL mode with FTS5 full-text search over subjects, snippets, and bodies;
+  folders, threads, attachments, outbox, calendars, events, and notes.
+- **Runtime**: Tauri commands expose the store to the UI; the browser build swaps in a mock
+  backend so UI work needs no Rust toolchain.
+- **Rust builds happen in CI only** — see [Development](#development).
+
+## Provider support
+
+| Provider | Transport | Auth | Status |
+| --- | --- | --- | --- |
+| Google / Gmail | IMAP + SMTP | OAuth2 (app password fallback) | preset catalogue ✅ · sign-in & sync planned |
+| Microsoft Outlook / 365 | IMAP + SMTP | OAuth2 | preset catalogue ✅ · sign-in & sync planned |
+| Proton Mail (free plan) | Proton API | password + OpenPGP keys | preset catalogue ✅ · adapter planned (unofficial API) |
+| Proton Mail (paid) | Bridge IMAP + SMTP | app password | preset catalogue ✅ · sync planned |
+| iCloud, Fastmail, Yahoo, Zoho, GMX, mailbox.org, Posteo | IMAP + SMTP | password / app password | preset catalogue ✅ · sync planned |
+| Any other server | IMAP + SMTP | password | preset catalogue ✅ · manual host entry planned |
+
+> Proton free accounts have no IMAP/SMTP/POP3 access, so they can only be reached through Proton's
+> undocumented API (E2EE handled locally) or Proton Bridge on a paid plan. The unofficial path is
+> flagged in the app and is not affiliated with Proton AG.
+
+## Roadmap
+
+| Milestone | Scope | State |
+| --- | --- | --- |
+| **M0** Shell | Tauri + Rust core, SQLite store, LavUIX/shape UI, provider catalogue, CI pipeline | ✅ shipped |
+| **M1** Mail engine | IMAP/SMTP transport, credentials, folder + message sync, send, outbox retry | ⏳ next |
+| **M2** Power mail | OAuth2 for Google/Microsoft, IDLE push, rules, threads, FTS search UI | planned |
+| **M3** Calendar & notes | CalDAV sync, ICS import/export, invites from mail, reminders | planned |
+| **M4** Proton | Free-plan adapter through Proton's open-source crypto libraries | planned |
+| **M5** Packaging | Signed AppImage/deb/rpm, Windows and macOS bundles, auto-update | planned |
+
+## Development
 
 ```sh
 cd apps/desktop
 bun install
-bun run dev      # browser at http://localhost:1420 with mock data (no Tauri needed)
+bun run dev      # browser preview at http://localhost:1420 with sample data
 bun run check    # svelte-check
 bun run build    # production UI bundle
 ```
 
-Full desktop builds (`bun run tauri build`) run in CI; download the deb/binary from the workflow
-artifacts.
+Rust is compiled **only in GitHub Actions** for this project: push a branch and download the
+build artifacts (`.deb`, binary) from the workflow run. The Rust job runs `cargo fmt --check`,
+`cargo clippy -D warnings`, and the store/core test suites, and commits `Cargo.lock` when absent.
 
-## Status (M0)
+## Security & privacy
 
-- UI shell: main nav in the top bar, contextual sidebar lists, Mail / Calendar / Notes / Settings views.
-- Mail opens on the combined inbox and labels each message with the address it arrived on.
-- Mock backend in browser; real SQLite-backed IPC when built with Tauri.
-- Provider catalog + Add account dialog persist an account record locally.
-- Mail sync (IMAP/SMTP, OAuth2), Proton API adapter, CalDAV, and reminders are M1+.
+- Everything lives in a local SQLite database under the app data directory; there is no server.
+- No telemetry, no analytics, no crash reporting, no cloud sync.
+- Mail HTML is rendered only after sanitisation lands; until then the reader shows plain text.
+- The app never asks for wallet keys, seed phrases, or signing material — that feature is not
+  part of trpn.mail.
+
+## Contributing
+
+Issues and pull requests are welcome. Please keep the two invariants intact: the UI stays native
+(no Electron) and the store stays local-first. Run `bun run check` before opening a PR; Rust
+checks run in CI.
+
+## License
+
+[MIT](LICENSE).

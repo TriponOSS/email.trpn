@@ -8,7 +8,7 @@
   import NotesView from './lib/NotesView.svelte';
   import SettingsView from './lib/SettingsView.svelte';
   import AddAccountDialog from './lib/AddAccountDialog.svelte';
-  import { backend, demoMode } from './lib/backend';
+  import { backend, browserPreview } from './lib/backend';
   import type { Account, AppInfo, ProviderPreset, ViewId } from './lib/types';
 
   let view = $state<ViewId>('mail');
@@ -101,7 +101,7 @@
   <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
     <Topbar
       {view}
-      demo={demoMode}
+      preview={browserPreview}
       version={appInfo.version}
       {theme}
       onviewchange={(next) => (view = next)}

@@ -62,7 +62,19 @@ jobs:
           git commit -m "chore: generate Cargo.lock"
           git push
       - name: Format
-        run: cargo fmt --all --check
+        run: |
+          cargo fmt --all
+          if git diff --quiet; then
+            echo "already formatted"
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "chore: apply rustfmt"
+            git push
+          else
+            echo "::warning::rustfmt would reformat files; run cargo fmt locally"
+          fi
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test

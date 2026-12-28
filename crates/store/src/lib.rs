@@ -604,11 +604,7 @@ impl Store {
             .filter(|name| !name.is_empty());
         let from_email = owner.as_ref().map(|account| account.email.clone());
         let now = now_ts();
-        let snippet: String = input
-            .body
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let snippet: String = input.body.split_whitespace().collect::<Vec<_>>().join(" ");
         let snippet = snippet.chars().take(160).collect::<String>();
         let to_json = serde_json::to_string(&input.to)?;
         let cc_json = serde_json::to_string(&input.cc)?;
@@ -1083,7 +1079,13 @@ mod tests {
     fn drafts_roundtrip_through_the_drafts_folder() {
         let store = Store::open_in_memory().unwrap();
         let account = store
-            .add_account("mara@example.com", "Mara", "custom", &AccountKind::Imap, None)
+            .add_account(
+                "mara@example.com",
+                "Mara",
+                "custom",
+                &AccountKind::Imap,
+                None,
+            )
             .unwrap();
 
         let created = store
