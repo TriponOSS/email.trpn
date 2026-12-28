@@ -4283,6 +4283,7 @@ dependencies = [
  "keyring",
  "notify-rust",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-process",
