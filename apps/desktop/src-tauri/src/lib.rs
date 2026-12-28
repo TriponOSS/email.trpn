@@ -266,7 +266,9 @@ fn search_messages(
 /// Best-effort push of a flag change to the server that owns the message.
 fn push_flags(state: &AppState, message_id: i64, seen: bool, flagged: bool) {
     let target = {
-        let Ok(store) = state.store.lock() else { return };
+        let Ok(store) = state.store.lock() else {
+            return;
+        };
         let resolved = (|| -> Result<Option<(Account, String, u32)>, String> {
             let Some(summary) = store.message_summary(message_id).map_err(err)? else {
                 return Ok(None);

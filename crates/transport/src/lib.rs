@@ -178,11 +178,7 @@ pub fn sync_account(
             Ok(mailbox) => mailbox,
             Err(_) => continue,
         };
-        let folder = store.ensure_folder(
-            account.id,
-            &folder_name_for_mailbox(&raw_name),
-            &role,
-        )?;
+        let folder = store.ensure_folder(account.id, &folder_name_for_mailbox(&raw_name), &role)?;
         store.set_folder_imap_name(folder.id, &raw_name)?;
         let uidvalidity = mailbox.uid_validity.unwrap_or(0) as i64;
         let uidnext = mailbox.uid_next.unwrap_or(0) as i64;

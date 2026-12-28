@@ -1212,7 +1212,13 @@ mod tests {
     fn folder_imap_names_round_trip() {
         let store = Store::open_in_memory().unwrap();
         let account = store
-            .add_account("mara@example.com", "Mara", "custom", &AccountKind::Imap, None)
+            .add_account(
+                "mara@example.com",
+                "Mara",
+                "custom",
+                &AccountKind::Imap,
+                None,
+            )
             .unwrap();
         let folder = store
             .add_folder(account.id, "Archive", &FolderRole::Archive)
