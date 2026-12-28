@@ -42,7 +42,6 @@
   );
   const activeFolder = $derived(folders.find((f) => f.id === activeFolderId) ?? null);
   const shown = $derived(searching ? searchHits : messages);
-  const stream = $derived(activeFolderId === null);
   const streamTitle = $derived(
     scope === 'all'
       ? 'All inboxes'
@@ -107,8 +106,8 @@
     void loadStream(scope, activeFolderId, sort);
   });
 
-  // Switching the account in the sidebar account card narrows the stream; the first
-  // resolved account does not, so the app opens on the combined inbox.
+  // Choosing an account in the sidebar narrows the stream; the first resolved account does
+  // not, so the app opens on the combined inbox.
   $effect(() => {
     const id = activeAccountId;
     if (!primed) {
