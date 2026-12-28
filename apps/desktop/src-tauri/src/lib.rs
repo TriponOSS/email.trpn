@@ -27,8 +27,15 @@ fn oauth_client_setting(provider: &str) -> String {
     format!("oauth.{provider}.clientId")
 }
 
+/// Setting that turns IDLE push off when set to `0`.
+const SETTING_IDLE_PUSH: &str = "sync.idlePush";
 /// How often the background worker looks for queued mail and due sync passes.
 const WORKER_TICK_SECONDS: u64 = 45;
+/// Longest a single IDLE wait holds a connection before re-issuing it (RFC 2177 asks for under
+/// 30 minutes).
+const IDLE_WAIT_SECONDS: u64 = 15 * 60;
+/// How often the supervisor checks for accounts that need a watcher.
+const IDLE_TICK_SECONDS: u64 = 30;
 /// Queued messages one flush pass attempts.
 const OUTBOX_BATCH: i64 = 5;
 
@@ -1576,6 +1583,92 @@ fn attachment_path(
     Ok(directory.join(leaf))
 }
 
+/// Watch every IMAP account on IDLE and sync the moment the server reports new mail.
+///
+/// One watcher thread per account; the set of watched accounts is shared so a finished watcher
+/// can be replaced on the next tick.
+fn spawn_idle_supervisor(app: AppHandle, store: Arc<Mutex<Store>>) {
+    let watching: Arc<Mutex<std::collections::HashSet<i64>>> =
+        Arc::new(Mutex::new(std::collections::HashSet::new()));
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(IDLE_TICK_SECONDS));
+        let state = AppState {
+            store: Arc::clone(&store),
+        };
+        let enabled = read_setting(&state, SETTING_IDLE_PUSH)
+            .map(|value| value != "0")
+            .unwrap_or(true);
+        if !enabled {
+            continue;
+        }
+        let accounts = match state.store.lock() {
+            Ok(store) => store.accounts().unwrap_or_default(),
+            Err(_) => continue,
+        };
+        for account in accounts {
+            if account.imap_host.is_none() || account.kind == trpn_core::AccountKind::ProtonApi {
+                continue;
+            }
+            let already_watching = match watching.lock() {
+                Ok(mut set) => !set.insert(account.id),
+                Err(_) => true,
+            };
+            if already_watching {
+                continue;
+            }
+            let store = Arc::clone(&store);
+            let handle = app.clone();
+            let watching = Arc::clone(&watching);
+            std::thread::spawn(move || {
+                let state = AppState {
+                    store: Arc::clone(&store),
+                };
+                if let Ok(Some(secret)) = account_secret(&state, &account) {
+                    let changed = trpn_transport::wait_for_mail(
+                        &account,
+                        secret.credential(),
+                        "INBOX",
+                        std::time::Duration::from_secs(IDLE_WAIT_SECONDS),
+                    )
+                    .unwrap_or(false);
+                    if changed {
+                        let _ = start_sync_for(&state, &handle, Some(account.id));
+                    }
+                }
+                if let Ok(mut set) = watching.lock() {
+                    set.remove(&account.id);
+                }
+            });
+        }
+    });
+}
+
+/// Import an mbox archive or a single `.eml` message into a folder of an account.
+#[tauri::command]
+fn import_mail(
+    account_id: i64,
+    role: String,
+    content: String,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let role = FolderRole::from_db(&role);
+    let store = state.store.lock().map_err(err)?;
+    let account = store
+        .account(account_id)
+        .map_err(err)?
+        .ok_or_else(|| format!("unknown account {account_id}"))?;
+    let folder = match store.folder_by_role(account_id, &role).map_err(err)? {
+        Some(folder) => folder,
+        None => store
+            .add_folder(account_id, role_label(&role), &role)
+            .map_err(err)?,
+    };
+    let report =
+        trpn_transport::import_messages(&store, &account, folder.id, content.as_bytes())
+            .map_err(err)?;
+    Ok(report.imported)
+}
+
 /// Outbox retries and scheduled syncs, off the UI thread.
 fn spawn_background_worker(app: AppHandle, store: Arc<Mutex<Store>>) {
     std::thread::spawn(move || loop {
@@ -1716,6 +1809,10 @@ fn read_setting(state: &AppState, key: &str) -> Option<String> {
 
 pub fn run() {
     tauri::Builder::default()
+        // Updates are only offered when a signed release exists and the config carries a key;
+        // without one the check reports that clearly instead of failing silently.
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -1725,7 +1822,8 @@ pub fn run() {
             app.manage(AppState {
                 store: Arc::clone(&store),
             });
-            spawn_background_worker(app.handle().clone(), store);
+            spawn_background_worker(app.handle().clone(), Arc::clone(&store));
+            spawn_idle_supervisor(app.handle().clone(), store);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1769,6 +1867,7 @@ pub fn run() {
             start_oauth,
             oauth_status,
             clear_oauth,
+            import_mail,
             list_calendar_sources,
             remove_calendar,
             connect_calendar,

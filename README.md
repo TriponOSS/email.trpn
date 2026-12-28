@@ -28,6 +28,15 @@ quiet: no telemetry, no cloud account, no background uploads.
 
 - **Combined inbox** across every account, with per-account and per-folder selectors and
   sortable streams (newest, sender, account).
+- **IMAP with IDLE push**: new mail is fetched the moment the server announces it, backed by an
+  incremental cache (UIDVALIDITY/UIDNEXT aware) that survives a mailbox being rebuilt.
+- **Sign-in that matches the provider**: OAuth2 with PKCE for Google and Microsoft (tokens in the
+  OS keyring, refreshed before expiry), app passwords for everyone else, and XOAUTH2 for both
+  IMAP and SMTP.
+- **Server-side effects**: reading, starring, moving, archiving, and deleting are pushed back to
+  the mailbox, and a sent message is appended to the server's Sent folder.
+- **Outbox**: a failed send is queued locally and retried with backoff instead of being lost.
+- **Import**: pull an mbox archive or a single `.eml` into any folder.
 - **Compose, reply, reply-all, and forward** in a floating composer tab that can be minimised;
   drafts are stored locally in each account's Drafts folder.
 - **Provider catalogue** for Google, Microsoft Outlook/365, Proton (free plan and Bridge),
@@ -81,17 +90,39 @@ apps/desktop/
 > undocumented API (E2EE handled locally) or Proton Bridge on a paid plan. The unofficial path is
 > flagged in the app and is not affiliated with Proton AG.
 
+## Packaging
+
+`bun run tauri build` produces the platform bundles configured in
+`apps/desktop/src-tauri/tauri.conf.json`: `.deb`, `.rpm`, and `.AppImage` on Linux, NSIS and MSI
+on Windows, `.app` and `.dmg` on macOS. Pushing a `v*` tag runs
+[`.github/workflows/release.yml`](.github/workflows/release.yml), which builds every platform, opens
+a draft GitHub release, and uploads the bundles as artifacts.
+
+Signing is driven entirely by repository secrets and is skipped when they are absent:
+
+| Platform | Secrets |
+| --- | --- |
+| Updater artifacts | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` |
+| macOS notarisation | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` |
+| Windows | `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD` |
+
+The updater plugin is wired to
+`https://github.com/TriponOSS/email.trpn/releases/latest/download/latest.json`. Add your public key
+to `plugins.updater.pubkey` and generate an update signing key with `bun run tauri signer generate`
+to enable in-app updates; until then an update check reports that the build is unsigned rather than
+updating silently.
+
 ## Roadmap
 
 | Milestone | Scope | State |
 | --- | --- | --- |
 | **M0** Shell | Tauri + Rust core, SQLite store, LavUIX/shape UI, provider catalogue, CI pipeline | ✅ shipped |
 | **M1** Mail engine | IMAP/SMTP transport, credentials, folder + message sync, send, outbox retry | ✅ incremental sync, flag read-back, server-side move/delete, Sent APPEND, threaded cache, attachments, outbox with backoff, rules |
-| **M2** Power mail | OAuth2 for Google/Microsoft, IDLE push, conversation UI, FTS search UI | 🔄 threads, reader conversations, search and rules landed; OAuth2 and IDLE pending |
-| **M3** Calendar & notes | CalDAV sync, ICS import/export, invites from mail, reminders | 🔄 discovery, pull, push, ICS read/write, invite import and the month grid landed; OS notifications pending |
+| **M2** Power mail | OAuth2 for Google/Microsoft, IDLE push, conversation UI, FTS search UI | ✅ OAuth2 with PKCE and keyring tokens, XOAUTH2 for IMAP and SMTP, IDLE push, conversations, full-text search, rules |
+| **M3** Calendar & notes | CalDAV sync, ICS import/export, invites from mail, reminders | 🔄 discovery, pull, push, ICS read/write, invite import, event editor and reminders in the agenda landed; OS notifications pending |
 | **M4** Proton | Free-plan adapter through Proton's open-source crypto libraries | planned |
-| **M5** Packaging | Signed AppImage/deb/rpm, Windows and macOS bundles, auto-update | planned |
-| **M6** Power features | Command palette, tray + OS notifications, mbox/eml/Thunderbird import, saved searches, per-account schedules | planned |
+| **M5** Packaging | Signed AppImage/deb/rpm, Windows and macOS bundles, auto-update | 🔄 bundles and the tag-driven release workflow landed; signing secrets and the updater key are the operator's step |
+| **M6** Power features | Command palette, tray + OS notifications, mbox/eml import, saved searches, per-account schedules | 🔄 mbox and `.eml` import landed; palette, tray, and notifications pending |
 | **M7** Ecosystem | CardDAV contacts, JMAP provider, plugin hooks, localisation, accessibility pass, portable mode | planned |
 
 ## Development

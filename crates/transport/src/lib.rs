@@ -676,6 +676,129 @@ pub fn fetch_raw(
     })
 }
 
+/// Hold an IMAP connection on IDLE and report whether the mailbox changed before the timeout.
+///
+/// RFC 2177 asks clients to re-issue IDLE before the server's inactivity timeout, so callers
+/// pass a timeout well under 30 minutes and simply call this again.
+pub fn wait_for_mail(
+    account: &Account,
+    credential: Credential<'_>,
+    mailbox: &str,
+    timeout: std::time::Duration,
+) -> Result<bool, MailError> {
+    use imap::extensions::idle::WaitOutcome;
+
+    let mut session = open_session(account, credential)?;
+    session.select(mailbox).map_err(imap_err)?;
+    let outcome = session
+        .idle()
+        .map_err(imap_err)?
+        .wait_with_timeout(timeout)
+        .map_err(imap_err)?;
+    let _ = session.logout();
+    Ok(matches!(outcome, WaitOutcome::MailboxChanged))
+}
+
+/// What one import pass added.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReport {
+    pub imported: usize,
+    pub skipped: usize,
+}
+
+/// Split an mbox stream into its messages.
+///
+/// A message starts at a line beginning with `From ` and ends before the next one; the
+/// `>From ` escaping mboxrd writers use is undone as each message is copied out.
+pub fn split_mbox(input: &[u8]) -> Vec<Vec<u8>> {
+    let text = String::from_utf8_lossy(input);
+    let mut messages: Vec<Vec<u8>> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    let mut started = false;
+
+    for line in text.split_inclusive('\n') {
+        let is_separator = line.starts_with("From ") && !line.trim_end().is_empty();
+        if is_separator {
+            if started && !current.is_empty() {
+                messages.push(current.join("").into_bytes());
+            }
+            current = Vec::new();
+            started = true;
+            continue;
+        }
+        if !started {
+            // A bare .eml file has no separator line; treat the whole input as one message.
+            started = true;
+        }
+        if let Some(unescaped) = line.strip_prefix(">From ") {
+            let mut line = String::from("From ");
+            line.push_str(unescaped);
+            current.push(line);
+            continue;
+        }
+        current.push(line.to_string());
+    }
+    if started && !current.is_empty() {
+        messages.push(current.join("").into_bytes());
+    }
+    messages.retain(|message| !message.is_empty());
+    messages
+}
+
+/// Import an mbox archive or a single `.eml` message into a folder already in the store.
+///
+/// Imported mail is cached locally like synced mail: threads, attachments, invitations, and
+/// rules all apply. UIDs stay empty, so a later sync of the same folder cannot collide.
+pub fn import_messages(
+    store: &Store,
+    account: &Account,
+    folder_id: i64,
+    data: &[u8],
+) -> Result<ImportReport, MailError> {
+    let mut report = ImportReport::default();
+    for raw in split_mbox(data) {
+        let flags: Vec<String> = Vec::new();
+        let Some(parsed) = parse_message(&raw, &flags) else {
+            report.skipped += 1;
+            continue;
+        };
+        let to_refs: Vec<&str> = parsed.to.iter().map(String::as_str).collect();
+        let snippet = snippet_of(&parsed.body_text);
+        let cleaned_html = parsed.body_html.as_deref().map(sanitize_html);
+        let thread_id = store.assign_thread(account.id, &parsed.subject, parsed.date)?;
+        let message_id = store.insert_message(&NewMessage {
+            account_id: account.id,
+            folder_id,
+            thread_id: Some(thread_id),
+            uid: None,
+            from_name: parsed.from_name.as_deref(),
+            from_email: parsed.from_email.as_deref(),
+            to: &to_refs,
+            subject: &parsed.subject,
+            snippet: &snippet,
+            body_text: Some(&parsed.body_text),
+            body_html: cleaned_html.as_deref(),
+            date: parsed.date,
+            is_read: parsed.is_read,
+            is_starred: parsed.is_starred,
+            has_attachments: !parsed.attachments.is_empty(),
+            calendar_invite: parsed.invite.as_deref(),
+        })?;
+        for part in &parsed.attachments {
+            store.insert_attachment(&NewAttachment {
+                message_id,
+                filename: &part.filename,
+                mime: &part.mime,
+                size: part.size,
+            })?;
+        }
+        store.apply_rules(message_id)?;
+        report.imported += 1;
+    }
+    Ok(report)
+}
+
 /// Pull one attachment out of a raw message by filename.
 pub fn extract_attachment(raw: &[u8], filename: &str) -> Option<(String, Vec<u8>)> {
     let parsed = mail_parser::MessageParser::default().parse(raw)?;
@@ -932,6 +1055,40 @@ Content-Type: text/html; charset=utf-8\r\n\
         let clean = sanitize_html(&html);
         assert!(clean.contains("<b>Mara</b>"));
         assert!(!clean.contains("<script"));
+    }
+
+    #[test]
+    fn mbox_streams_split_into_messages() {
+        let mbox = "From aria@example.com Tue Dec 28 15:04:00 2026\n\
+From: Aria <aria@example.com>\n\
+Subject: First\n\
+\n\
+Body one.\n\
+From nadia@example.com Tue Dec 28 16:04:00 2026\n\
+From: Nadia <nadia@example.com>\n\
+Subject: Second\n\
+\n\
+>From the archive.\n";
+        let messages = split_mbox(mbox.as_bytes());
+        assert_eq!(messages.len(), 2);
+        let first = parse_message(&messages[0], &[]).expect("first message");
+        assert_eq!(first.subject, "First");
+        let second = parse_message(&messages[1], &[]).expect("second message");
+        assert_eq!(second.subject, "Second");
+        assert!(second.body_text.contains("From the archive."));
+        assert!(!second.body_text.contains(">From"));
+    }
+
+    #[test]
+    fn a_single_eml_message_is_one_message() {
+        let eml = b"From: Aria <aria@example.com>\r\nSubject: Solo\r\n\r\nOnly body.\r\n";
+        let messages = split_mbox(eml);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(
+            parse_message(&messages[0], &[]).expect("parsed").subject,
+            "Solo"
+        );
+        assert!(split_mbox(b"").is_empty());
     }
 
     #[test]
