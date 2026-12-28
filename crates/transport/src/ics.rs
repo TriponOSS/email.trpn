@@ -229,6 +229,7 @@ pub fn parse_events(ics: &str) -> Vec<IcsEvent> {
     let mut current = IcsEvent::new("", "", 0, 0);
     let mut has_start = false;
     let mut has_end = false;
+    let mut in_alarm = false;
 
     for line in unfold(ics) {
         let line = line.trim_end();
@@ -237,6 +238,15 @@ pub fn parse_events(ics: &str) -> Vec<IcsEvent> {
             current = IcsEvent::new("", "", 0, 0);
             has_start = false;
             has_end = false;
+            in_alarm = false;
+            continue;
+        }
+        if line.eq_ignore_ascii_case("BEGIN:VALARM") {
+            in_alarm = true;
+            continue;
+        }
+        if line.eq_ignore_ascii_case("END:VALARM") {
+            in_alarm = false;
             continue;
         }
         if line.eq_ignore_ascii_case("END:VEVENT") {
@@ -259,6 +269,10 @@ pub fn parse_events(ics: &str) -> Vec<IcsEvent> {
         let Some((name, params, value)) = split_property(line) else {
             continue;
         };
+        // An alarm carries its own DESCRIPTION and SUMMARY; only its TRIGGER belongs to the event.
+        if in_alarm && name != "TRIGGER" {
+            continue;
+        }
         match name.as_str() {
             "UID" => current.uid = unescape_text(&value).trim().to_string(),
             "SUMMARY" => current.summary = unescape_text(&value).trim().to_string(),
