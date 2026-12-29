@@ -848,10 +848,7 @@ fn deliver_message(
     account: &Account,
     app: &AppHandle,
     draft_id: Option<i64>,
-    to: &[String],
-    cc: &[String],
-    subject: &str,
-    body: &str,
+    message: &trpn_transport::OutgoingMessage<'_>,
 ) -> Result<(), String> {
     let state = AppState {
         store: Arc::clone(store),
@@ -859,21 +856,14 @@ fn deliver_message(
     let secret = account_secret(&state, account)?
         .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
     let credential = secret.credential();
-    let outgoing = trpn_transport::OutgoingMessage {
-        from_name: &account.display_name,
-        to,
-        cc,
-        subject,
-        body,
-    };
-    let built = trpn_transport::build_message(account, &outgoing).map_err(err)?;
+    let built = trpn_transport::build_message(account, message).map_err(err)?;
 
     let delivered = match account.kind {
-        trpn_core::AccountKind::Jmap => trpn_transport::jmap_send(account, credential, &outgoing),
+        trpn_core::AccountKind::Jmap => trpn_transport::jmap_send(account, credential, message),
         trpn_core::AccountKind::ProtonApi => {
-            let (program, session) = proton_paths(&app)?;
+            let (program, session) = proton_paths(app)?;
             let password = stored_password(account.id)?;
-            trpn_transport::proton_send(account, password.as_deref(), &program, &session, &outgoing)
+            trpn_transport::proton_send(account, password.as_deref(), &program, &session, message)
         }
         _ => trpn_transport::send_message(account, credential, &built),
     };
@@ -893,10 +883,10 @@ fn deliver_message(
             .save_draft(&DraftInput {
                 id: draft_id,
                 account_id: account.id,
-                to: to.to_vec(),
-                cc: cc.to_vec(),
-                subject: subject.to_string(),
-                body: body.to_string(),
+                to: message.to.to_vec(),
+                cc: message.cc.to_vec(),
+                subject: message.subject.to_string(),
+                body: message.body.to_string(),
             })
             .map_err(err)?;
         store
@@ -1069,16 +1059,14 @@ fn start_send(input: SendInput, app: AppHandle, state: State<'_, AppState>) -> R
     let store = Arc::clone(&state.store);
 
     std::thread::spawn(move || {
-        let outcome = deliver_message(
-            &store,
-            &account,
-            &app,
-            input.draft_id,
-            &input.to,
-            &input.cc,
-            &input.subject,
-            &input.body,
-        );
+        let outgoing = trpn_transport::OutgoingMessage {
+            from_name: &account.display_name,
+            to: &input.to,
+            cc: &input.cc,
+            subject: &input.subject,
+            body: &input.body,
+        };
+        let outcome = deliver_message(&store, &account, &app, input.draft_id, &outgoing);
         let payload = SendEvent {
             draft_id: input.draft_id,
             error: outcome.err(),
@@ -2185,7 +2173,7 @@ fn sync_now(
             trpn_transport::sync_jmap_account(&store, account, secret.credential())
         }
         trpn_core::AccountKind::ProtonApi => {
-            let (program, session) = proton_paths(&app)?;
+            let (program, session) = proton_paths(app)?;
             let password = stored_password(account.id)?;
             trpn_transport::sync_proton_account(
                 &store,
