@@ -29,6 +29,10 @@ jobs:
       # The updater needs a key pair: the private key signs the bundles, the public key is
       # compiled into the app so it can verify them. Both are operator secrets.
       HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_UPDATER_PUBKEY != '' }}
+      # An empty APPLE_CERTIFICATE still makes the bundler try to import a certificate, so the
+      # signing variables are only defined when there is something to sign with.
+      HAS_APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' }}
+      HAS_WINDOWS_SIGNING: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -62,9 +66,10 @@ jobs:
         working-directory: apps/desktop
         run: bun install --frozen-lockfile
 
-      # Signing material comes from repository secrets. Unsigned bundles are produced when the
-      # secrets are absent, which is the default for a fresh clone of this project.
-      - uses: tauri-apps/tauri-action@v0
+      # Signing material comes from repository secrets; without them the bundles stay unsigned.
+      - name: Bundle and release (signed)
+        if: env.HAS_APPLE_SIGNING == 'true' || env.HAS_WINDOWS_SIGNING == 'true'
+        uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -81,7 +86,24 @@ jobs:
           projectPath: apps/desktop
           tagName: ${{ github.ref_name }}
           releaseName: "trpn.mail ${{ github.ref_name }}"
-          releaseBody: "Linux, Windows, and macOS bundles. Unsigned unless the release secrets are configured."
+          releaseBody: "Linux, Windows, and macOS bundles."
+          releaseDraft: true
+          prerelease: false
+          args: --bundles ${{ matrix.bundles }}
+
+      # No signing secrets: the same bundles, unsigned.
+      - name: Bundle and release (unsigned)
+        if: env.HAS_APPLE_SIGNING != 'true' && env.HAS_WINDOWS_SIGNING != 'true'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: "trpn.mail ${{ github.ref_name }}"
+          releaseBody: "Linux, Windows, and macOS bundles. Unsigned: no signing secrets are configured for this repository."
           releaseDraft: true
           prerelease: false
           args: --bundles ${{ matrix.bundles }}
