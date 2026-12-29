@@ -2268,10 +2268,7 @@ fn build_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Fetch one account into the store with its stored credential.
-fn sync_now(
-    state: &AppState,
-    account: &Account,
-) -> Result<trpn_transport::SyncReport, String> {
+fn sync_now(state: &AppState, account: &Account) -> Result<trpn_transport::SyncReport, String> {
     let secret = account_secret(state, account)?
         .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
     let lock = account_lock(account.id)?;
