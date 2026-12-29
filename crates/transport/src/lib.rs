@@ -832,7 +832,8 @@ pub fn sync_proton_account(
         report.folders += 1;
 
         let page = sidecar.messages(&mailbox.name, PROTON_BATCH)?;
-        let (added, skipped) = insert_proton_messages(store, account, folder.id, &mut sidecar, page)?;
+        let (added, skipped) =
+            insert_proton_messages(store, account, folder.id, &mut sidecar, page)?;
         report.fetched += added;
         report.skipped += skipped;
     }

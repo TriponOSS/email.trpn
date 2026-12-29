@@ -9,8 +9,8 @@ use std::net::TcpStream;
 use trpn_core::{AccountKind, FolderRole};
 use trpn_store::Store;
 use trpn_transport::{
-    append_on, backfill_on, build_message, check_session, delete_on, move_on, send_via, set_flags_on,
-    sync_session, OutgoingMessage,
+    append_on, backfill_on, build_message, check_session, delete_on, move_on, send_via,
+    set_flags_on, sync_session, OutgoingMessage,
 };
 
 struct Server {

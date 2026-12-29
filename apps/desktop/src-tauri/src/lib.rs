@@ -1242,7 +1242,11 @@ fn start_sync_for(
 
 /// Fetch one more batch of older mail for a folder; the outcome arrives as `trpn://backfill`.
 #[tauri::command]
-fn start_backfill(folder_id: i64, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+fn start_backfill(
+    folder_id: i64,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let account = {
         let store = state.store.lock().map_err(err)?;
         let folder = store
@@ -1287,13 +1291,10 @@ fn backfill_once(
         .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
     let store = background_store(&state.store)?;
     match account.kind {
-        trpn_core::AccountKind::Jmap => trpn_transport::backfill_jmap_folder(
-            &store,
-            account,
-            secret.credential(),
-            folder_id,
-        )
-        .map_err(err),
+        trpn_core::AccountKind::Jmap => {
+            trpn_transport::backfill_jmap_folder(&store, account, secret.credential(), folder_id)
+                .map_err(err)
+        }
         trpn_core::AccountKind::ProtonApi => {
             let (program, session) = proton_paths_for(state)?;
             let password = stored_password(account.id)?;
@@ -1304,7 +1305,8 @@ fn backfill_once(
                 password: password.as_deref(),
                 mailbox_password: mailbox.as_deref(),
             };
-            trpn_transport::backfill_proton_folder(&store, account, &connection, folder_id).map_err(err)
+            trpn_transport::backfill_proton_folder(&store, account, &connection, folder_id)
+                .map_err(err)
         }
         _ => trpn_transport::backfill_folder(&store, account, secret.credential(), folder_id)
             .map_err(err),
