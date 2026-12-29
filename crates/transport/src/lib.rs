@@ -666,7 +666,7 @@ pub fn sync_proton_account(
                 date: body.time,
                 is_read: !summary.unread,
                 is_starred: false,
-                has_attachments: false,
+                has_attachments: !body.attachments.is_empty(),
                 calendar_invite: None,
             })?;
             store.set_message_server_id(message_id, &summary.id)?;

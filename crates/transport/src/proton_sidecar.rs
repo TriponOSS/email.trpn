@@ -64,6 +64,18 @@ pub struct Body {
     pub mime_type: String,
     #[serde(default)]
     pub body: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
+/// One attachment as the helper describes it: name, type and size, without the bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub name: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub size: i64,
 }
 
 /// A running sidecar process.
@@ -325,6 +337,20 @@ mod tests {
         let body: Body = serde_json::from_value(raw).unwrap();
         assert_eq!(body.mime_type, "text/plain");
         assert_eq!(body.body, "Line one\nLine two");
+        assert!(body.attachments.is_empty());
+    }
+
+    #[test]
+    fn attachments_are_read_from_the_sidecar_shape() {
+        let raw = serde_json::json!({
+            "id": "m1",
+            "body": "See attached",
+            "attachments": [{ "name": "plan.pdf", "mime": "application/pdf", "size": 4096 }]
+        });
+        let body: Body = serde_json::from_value(raw).unwrap();
+        assert_eq!(body.attachments.len(), 1);
+        assert_eq!(body.attachments[0].name, "plan.pdf");
+        assert_eq!(body.attachments[0].size, 4096);
     }
 
     #[test]

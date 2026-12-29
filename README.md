@@ -98,7 +98,9 @@ apps/desktop/
 > go-proton-api and gopenpgp) that signs in with SRP, unlocks the account keys, and decrypts on the
 > device. It is built and bundled with every release, so nothing extra has to be installed; building
 > the app from source needs Go for that helper. Read/star flags, moves and deletes are pushed back to
-> Proton, and two-factor sign-in is handled when the six-digit code is supplied.
+> Proton, and two-factor sign-in is handled when the six-digit code is supplied. An account whose
+> mailbox password differs from its login password is not supported yet: its keys are locked with
+> the mailbox password, and the app only asks for the login one.
 >
 > Proton free accounts have no IMAP/SMTP/POP3 access, so they can only be reached through Proton's
 > undocumented API (E2EE handled locally) or Proton Bridge on a paid plan. The unofficial path is

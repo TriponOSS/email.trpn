@@ -289,58 +289,66 @@ func signInError(err error) error {
 	return fmt.Errorf("sign-in failed: %w", err)
 }
 
-// unlock opens the user keyring and the address keyring with the account password.
+// unlock opens the account and address keys.
+//
+// Keys are locked with the password stretched by the account's own salt, not the password itself,
+// and the library's Unlock does that derivation's companion work: it opens the user keys and then
+// every address keyring that the user keyring can reach.
 func (s *sidecar) unlock(ctx context.Context, password []byte) error {
 	user, err := s.client.GetUser(ctx)
 	if err != nil {
 		return fmt.Errorf("reading the account: %w", err)
 	}
-	userKR, err := crypto.NewKeyRing(nil)
+	salts, err := s.client.GetSalts(ctx)
 	if err != nil {
-		return fmt.Errorf("user keyring: %w", err)
+		return fmt.Errorf("reading the key salts: %w", err)
 	}
-	for _, key := range user.Keys {
-		unlocked, err := key.Unlock(password, nil)
-		if err != nil {
-			return fmt.Errorf("unlocking the account key: %w", err)
-		}
-		if err := userKR.AddKey(unlocked); err != nil {
-			return fmt.Errorf("adding the account key: %w", err)
-		}
+	keyPass, err := salts.SaltForKey(password, user.Keys.Primary().ID)
+	if err != nil {
+		return fmt.Errorf("deriving the key passphrase: %w", err)
 	}
-
 	addresses, err := s.client.GetAddresses(ctx)
 	if err != nil {
 		return fmt.Errorf("reading addresses: %w", err)
 	}
-	for _, address := range addresses {
-		ring, err := crypto.NewKeyRing(nil)
-		if err != nil {
-			return fmt.Errorf("address keyring: %w", err)
+	userKR, addressKRs, err := proton.Unlock(user, addresses, keyPass)
+	if err != nil {
+		return fmt.Errorf("unlocking the account keys: %w", err)
+	}
+
+	// One ring holding every address's keys: incoming mail is encrypted to the address it was sent
+	// to, and a message for an alias must still open.
+	merged, err := crypto.NewKeyRing(nil)
+	if err != nil {
+		return fmt.Errorf("keyring: %w", err)
+	}
+	for _, key := range userKR.GetKeys() {
+		if err := merged.AddKey(key); err != nil {
+			return fmt.Errorf("adding an account key: %w", err)
 		}
-		unlocked := 0
-		for _, key := range address.Keys {
-			opened, err := key.Unlock(password, userKR)
-			if err != nil {
-				continue
-			}
-			if err := ring.AddKey(opened); err != nil {
-				continue
-			}
-			unlocked++
-		}
-		if unlocked == 0 {
-			continue
-		}
-		if s.addressKR == nil || address.Send {
-			s.addressKR = ring
-			if address.Send {
-				s.address = address.Email
+	}
+	for _, ring := range addressKRs {
+		for _, key := range ring.GetKeys() {
+			if err := merged.AddKey(key); err != nil {
+				return fmt.Errorf("adding an address key: %w", err)
 			}
 		}
 	}
-	if s.addressKR == nil {
-		return errors.New("no address key could be unlocked; check the account password")
+	if merged.CountDecryptionEntities() == 0 {
+		return errors.New("no key could be unlocked: check the account password, and note that an " +
+			"account with two-factor sign-in may use a separate mailbox password for its keys")
+	}
+	s.addressKR = merged
+
+	s.address = ""
+	for _, address := range addresses {
+		if address.Send {
+			s.address = address.Email
+			break
+		}
+	}
+	if s.address == "" && len(addresses) > 0 {
+		s.address = addresses[0].Email
 	}
 	return nil
 }
@@ -431,6 +439,9 @@ func (s *sidecar) read(ctx context.Context, messageID string) (any, error) {
 	if messageID == "" {
 		return nil, errors.New("read needs a messageId")
 	}
+	if s.addressKR == nil {
+		return nil, errors.New("the account keys are locked: sign in with the password first")
+	}
 	full, err := s.client.GetFullMessage(ctx, messageID, proton.NewSequentialScheduler(), proton.NewDefaultAttachmentAllocator())
 	if err != nil {
 		return nil, fmt.Errorf("reading the message: %w", err)
@@ -451,10 +462,14 @@ func (s *sidecar) read(ctx context.Context, messageID string) (any, error) {
 	for _, address := range full.ToList {
 		to = append(to, address.Address)
 	}
+	from := ""
+	if full.Sender != nil {
+		from = full.Sender.Address
+	}
 	return map[string]any{
 		"id":          full.ID,
 		"subject":     full.Subject,
-		"from":        full.Sender.Address,
+		"from":        from,
 		"to":          to,
 		"time":        full.Time,
 		"mimeType":    string(full.MIMEType),
@@ -495,17 +510,17 @@ func (s *sidecar) flags(ctx context.Context, req request) (any, error) {
 		}
 	}
 	if req.Starred != nil {
-		starred, err := s.labelID(ctx, "Starred")
-		if err != nil {
-			return nil, err
-		}
+		// Proton's own clients address Starred by its fixed id, not by its translated name.
 		if *req.Starred {
-			err = s.client.LabelMessages(ctx, []string{req.MessageID}, starred)
+			err := s.client.LabelMessages(ctx, []string{req.MessageID}, proton.StarredLabel)
+			if err != nil {
+				return nil, fmt.Errorf("changing the star: %w", err)
+			}
 		} else {
-			err = s.client.UnlabelMessages(ctx, []string{req.MessageID}, starred)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("changing the star: %w", err)
+			err := s.client.UnlabelMessages(ctx, []string{req.MessageID}, proton.StarredLabel)
+			if err != nil {
+				return nil, fmt.Errorf("changing the star: %w", err)
+			}
 		}
 	}
 	return map[string]any{"id": req.MessageID}, nil
@@ -565,6 +580,9 @@ func (s *sidecar) send(ctx context.Context, req request) (any, error) {
 	if s.address == "" {
 		return nil, errors.New("this account has no sending address")
 	}
+	if s.addressKR == nil {
+		return nil, errors.New("the account keys are locked: sign in with the password first")
+	}
 
 	to := make([]*mail.Address, 0, len(req.To))
 	for _, address := range req.To {
@@ -600,7 +618,7 @@ func (s *sidecar) send(ctx context.Context, req request) (any, error) {
 		pref := proton.SendPreferences{
 			Encrypt:          recipient == proton.RecipientTypeInternal,
 			SignatureType:    proton.DetachedSignature,
-			EncryptionScheme: proton.PGPMIMEScheme,
+			EncryptionScheme: proton.InternalScheme,
 			MIMEType:         rfc822.TextPlain,
 		}
 		if pref.Encrypt {
