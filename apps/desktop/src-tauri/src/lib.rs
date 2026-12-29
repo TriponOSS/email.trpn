@@ -1301,13 +1301,13 @@ fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
                         return;
                     }
                 };
-            trpn_transport::check_proton_login(
-                &program,
-                &session,
-                &input.username,
-                &input.password,
-                input.mailbox_password.as_deref(),
-            )
+                trpn_transport::check_proton_login(
+                    &program,
+                    &session,
+                    &input.username,
+                    &input.password,
+                    input.mailbox_password.as_deref(),
+                )
             }
             _ => match input.jmap_url.as_deref() {
                 Some(url) => trpn_transport::check_jmap_login(
