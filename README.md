@@ -123,7 +123,7 @@ updating silently.
 | **M4** Proton | Free-plan adapter through Proton's open-source crypto libraries | planned |
 | **M5** Packaging | Signed AppImage/deb/rpm, Windows and macOS bundles, auto-update | 🔄 deb bundle in CI, tag-driven release workflow for Linux/Windows/macOS written and never run; signing secrets and the updater key are the operator's step |
 | **M6** Power features | Command palette, tray + OS notifications, mbox/eml import, saved searches, per-account schedules | 🔄 palette, tray, notifications and mbox/`.eml` import landed; saved searches and per-account schedules planned |
-| **M7** Ecosystem | CardDAV contacts, JMAP provider, plugin hooks, localisation, accessibility pass, portable mode | 🔄 CardDAV contacts (store, sync, settings) landed; JMAP, plugin hooks, localisation, accessibility pass and portable mode planned |
+| **M7** Ecosystem | CardDAV contacts, JMAP provider, plugin hooks, localisation, accessibility pass, portable mode | 🔄 CardDAV contacts (store, sync, settings) and portable mode (`TRPN_DATA_DIR`, or a `portable.txt` marker beside the binary) landed; JMAP, plugin hooks, localisation and the accessibility pass planned |
 
 ## Development
 

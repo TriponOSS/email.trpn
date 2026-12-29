@@ -2330,6 +2330,22 @@ fn start_calendar_sync_all(state: &AppState, app: &AppHandle) -> Result<Vec<i64>
     Ok(queued)
 }
 
+/// Where the database lives: `TRPN_DATA_DIR` when set, `data` beside the executable when a
+/// `portable.txt` marker sits there, else the platform's app-data directory.
+fn data_dir(app: &tauri::App) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    if let Some(dir) = std::env::var_os("TRPN_DATA_DIR").filter(|value| !value.is_empty()) {
+        return Ok(std::path::PathBuf::from(dir));
+    }
+    let beside_exe = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+        .filter(|dir| dir.join("portable.txt").is_file());
+    if let Some(dir) = beside_exe {
+        return Ok(dir.join("data"));
+    }
+    Ok(app.path().app_data_dir()?)
+}
+
 fn read_setting(state: &AppState, key: &str) -> Option<String> {
     let store = state.store.lock().ok()?;
     store.setting(key).ok().flatten()
@@ -2342,7 +2358,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
+            let dir = data_dir(app)?;
             std::fs::create_dir_all(&dir)?;
             let store = Store::open(dir.join("trpn.db"))
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
