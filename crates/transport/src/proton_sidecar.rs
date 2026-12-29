@@ -106,10 +106,9 @@ impl Sidecar {
             .stdin
             .take()
             .ok_or_else(|| MailError::Config("the Proton sidecar has no input pipe".to_string()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| MailError::Config("the Proton sidecar has no output pipe".to_string()))?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            MailError::Config("the Proton sidecar has no output pipe".to_string())
+        })?;
         Ok(Sidecar {
             child,
             stdin,
@@ -128,20 +127,23 @@ impl Sidecar {
             .write_all(line.as_bytes())
             .and_then(|_| self.stdin.write_all(b"\n"))
             .and_then(|_| self.stdin.flush())
-            .map_err(|error| MailError::Config(format!("the Proton sidecar stopped reading: {error}")))?;
+            .map_err(|error| {
+                MailError::Config(format!("the Proton sidecar stopped reading: {error}"))
+            })?;
 
         let mut answer = String::new();
-        let read = self
-            .stdout
-            .read_line(&mut answer)
-            .map_err(|error| MailError::Config(format!("the Proton sidecar stopped answering: {error}")))?;
+        let read = self.stdout.read_line(&mut answer).map_err(|error| {
+            MailError::Config(format!("the Proton sidecar stopped answering: {error}"))
+        })?;
         if read == 0 {
             return Err(MailError::Config(
                 "the Proton sidecar exited before it answered".to_string(),
             ));
         }
         let parsed: Value = serde_json::from_str(answer.trim()).map_err(|error| {
-            MailError::Config(format!("the Proton sidecar sent an unreadable answer: {error}"))
+            MailError::Config(format!(
+                "the Proton sidecar sent an unreadable answer: {error}"
+            ))
         })?;
         if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
             let message = parsed
@@ -278,8 +280,12 @@ mod tests {
 
     #[test]
     fn a_failed_answer_becomes_an_error() {
-        let parsed: Value = serde_json::from_str(r#"{"id":1,"ok":false,"error":"not signed in"}"#).unwrap();
+        let parsed: Value =
+            serde_json::from_str(r#"{"id":1,"ok":false,"error":"not signed in"}"#).unwrap();
         assert_eq!(parsed.get("ok").and_then(Value::as_bool), Some(false));
-        assert_eq!(parsed.get("error").and_then(Value::as_str), Some("not signed in"));
+        assert_eq!(
+            parsed.get("error").and_then(Value::as_str),
+            Some("not signed in")
+        );
     }
 }

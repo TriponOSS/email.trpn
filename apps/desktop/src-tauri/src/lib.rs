@@ -1103,54 +1103,54 @@ fn start_send(input: SendInput, app: AppHandle, state: State<'_, AppState>) -> R
 fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
     std::thread::spawn(move || {
         let outcome = match input.provider.as_deref() {
-        Some("proton") => {
-            let (program, session) = match proton_paths(&app) {
-                Ok(paths) => paths,
-                Err(error) => {
-                    let _ = app.emit(
-                        CHECK_EVENT,
-                        CheckEvent {
-                            mailboxes: None,
-                            error: Some(error),
-                        },
-                    );
-                    return Ok(());
-                }
-            };
-            trpn_transport::check_proton_login(
-                &program,
-                &session,
-                &input.username,
-                &input.password,
-            )
-        }
-        _ => match input.jmap_url.as_deref() {
-            Some(url) => trpn_transport::check_jmap_login(
-                &Account {
-                    id: 0,
-                    email: input.username.clone(),
-                    display_name: String::new(),
-                    kind: trpn_core::AccountKind::Jmap,
-                    provider: "jmap".to_string(),
-                    color: None,
-                    imap_host: None,
-                    imap_port: None,
-                    smtp_host: None,
-                    smtp_port: None,
-                    username: Some(input.username.clone()),
-                    jmap_url: Some(url.to_string()),
-                    has_password: false,
-                },
-                trpn_transport::Credential::Password(&input.password),
-            ),
-            None => trpn_transport::check_login(
-                &input.host,
-                input.port,
-                &input.username,
-                trpn_transport::Credential::Password(&input.password),
-            ),
-        },
-    };
+            Some("proton") => {
+                let (program, session) = match proton_paths(&app) {
+                    Ok(paths) => paths,
+                    Err(error) => {
+                        let _ = app.emit(
+                            CHECK_EVENT,
+                            CheckEvent {
+                                mailboxes: None,
+                                error: Some(error),
+                            },
+                        );
+                        return Ok(());
+                    }
+                };
+                trpn_transport::check_proton_login(
+                    &program,
+                    &session,
+                    &input.username,
+                    &input.password,
+                )
+            }
+            _ => match input.jmap_url.as_deref() {
+                Some(url) => trpn_transport::check_jmap_login(
+                    &Account {
+                        id: 0,
+                        email: input.username.clone(),
+                        display_name: String::new(),
+                        kind: trpn_core::AccountKind::Jmap,
+                        provider: "jmap".to_string(),
+                        color: None,
+                        imap_host: None,
+                        imap_port: None,
+                        smtp_host: None,
+                        smtp_port: None,
+                        username: Some(input.username.clone()),
+                        jmap_url: Some(url.to_string()),
+                        has_password: false,
+                    },
+                    trpn_transport::Credential::Password(&input.password),
+                ),
+                None => trpn_transport::check_login(
+                    &input.host,
+                    input.port,
+                    &input.username,
+                    trpn_transport::Credential::Password(&input.password),
+                ),
+            },
+        };
         let payload = match outcome {
             Ok(count) => CheckEvent {
                 mailboxes: Some(count),
