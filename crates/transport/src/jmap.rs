@@ -82,6 +82,15 @@ fn status_error(action: &str, status: u16) -> MailError {
     MailError::Config(format!("{action} failed with HTTP {status}{hint}"))
 }
 
+/// Read a JSON body out of a response, without ureq's optional json feature.
+fn response_json(response: ureq::Response) -> Result<Value, MailError> {
+    let text = response.into_string().map_err(|error| {
+        MailError::Config(format!("the JMAP response could not be read: {error}"))
+    })?;
+    serde_json::from_str(&text)
+        .map_err(|error| MailError::Config(format!("the JMAP server sent unreadable JSON: {error}")))
+}
+
 fn get_json(url: &str, authorization: &str) -> Result<Value, MailError> {
     match ureq::get(url)
         .set("Authorization", authorization)
@@ -89,9 +98,7 @@ fn get_json(url: &str, authorization: &str) -> Result<Value, MailError> {
         .set("User-Agent", USER_AGENT)
         .call()
     {
-        Ok(response) => response.into_json::<Value>().map_err(|error| {
-            MailError::Config(format!("the JMAP server sent unreadable JSON: {error}"))
-        }),
+        Ok(response) => response_json(response),
         Err(ureq::Error::Status(status, _)) => Err(status_error("the JMAP request", status)),
         Err(error) => Err(MailError::Config(format!(
             "the JMAP request failed: {error}"
@@ -103,12 +110,11 @@ fn post_json(url: &str, authorization: &str, body: &Value) -> Result<Value, Mail
     match ureq::post(url)
         .set("Authorization", authorization)
         .set("Accept", "application/json")
+        .set("Content-Type", "application/json")
         .set("User-Agent", USER_AGENT)
-        .send_json(body)
+        .send_string(&body.to_string())
     {
-        Ok(response) => response.into_json::<Value>().map_err(|error| {
-            MailError::Config(format!("the JMAP server sent unreadable JSON: {error}"))
-        }),
+        Ok(response) => response_json(response),
         Err(ureq::Error::Status(status, _)) => Err(status_error("the JMAP request", status)),
         Err(error) => Err(MailError::Config(format!(
             "the JMAP request failed: {error}"
