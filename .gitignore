@@ -5,3 +5,6 @@ dist/
 .DS_Store
 .env
 local://*
+
+# Go sidecar build output
+sidecars/proton/proton-sidecar
