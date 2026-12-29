@@ -87,8 +87,9 @@ fn response_json(response: ureq::Response) -> Result<Value, MailError> {
     let text = response.into_string().map_err(|error| {
         MailError::Config(format!("the JMAP response could not be read: {error}"))
     })?;
-    serde_json::from_str(&text)
-        .map_err(|error| MailError::Config(format!("the JMAP server sent unreadable JSON: {error}")))
+    serde_json::from_str(&text).map_err(|error| {
+        MailError::Config(format!("the JMAP server sent unreadable JSON: {error}"))
+    })
 }
 
 fn get_json(url: &str, authorization: &str) -> Result<Value, MailError> {
