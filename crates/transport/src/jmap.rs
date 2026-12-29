@@ -388,7 +388,11 @@ pub fn parse_emails(response: &Value) -> Vec<Email> {
                             .and_then(Value::as_object)
                             .map(|keywords| keywords.keys().cloned().collect())
                             .unwrap_or_default(),
-                        mailbox_ids: string_list(item.get("mailboxIds")),
+                        mailbox_ids: item
+                            .get("mailboxIds")
+                            .and_then(Value::as_object)
+                            .map(|ids| ids.keys().cloned().collect())
+                            .unwrap_or_default(),
                         has_attachment: item
                             .get("hasAttachment")
                             .and_then(Value::as_bool)
