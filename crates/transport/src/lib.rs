@@ -664,13 +664,10 @@ pub fn proton_send(
     password: Option<&str>,
     program: &Path,
     state: &Path,
-    to: &[String],
-    cc: &[String],
-    subject: &str,
-    body: &str,
+    message: &OutgoingMessage<'_>,
 ) -> Result<(), MailError> {
     let mut sidecar = proton_session(program, state, account, password)?;
-    sidecar.send(to, cc, subject, body)
+    sidecar.send(message.to, message.cc, message.subject, message.body)
 }
 
 /// Create a mailbox on the server: IMAP `CREATE`, or a JMAP `Mailbox/set`.

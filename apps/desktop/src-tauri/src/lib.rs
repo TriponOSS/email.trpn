@@ -873,16 +873,7 @@ fn deliver_message(
         trpn_core::AccountKind::ProtonApi => {
             let (program, session) = proton_paths(&app)?;
             let password = stored_password(account.id)?;
-            trpn_transport::proton_send(
-                account,
-                password.as_deref(),
-                &program,
-                &session,
-                outgoing.to,
-                outgoing.cc,
-                outgoing.subject,
-                outgoing.body,
-            )
+            trpn_transport::proton_send(account, password.as_deref(), &program, &session, &outgoing)
         }
         _ => trpn_transport::send_message(account, credential, &built),
     };
