@@ -17,7 +17,8 @@
     FolderRole,
     MailSort,
     MessageBody,
-    MessageSummary
+    MessageSummary,
+    SavedSearch
   } from './types';
   import { avatarTint, formatFullDate, formatTime, initials } from './format';
   import { sidemenu, type SideMenu, type SideMenuItem } from './sidemenu.svelte';
@@ -58,6 +59,9 @@
   let selectedId = $state<number | null>(null);
   let selected = $state<MessageBody | null>(null);
   let query = $state('');
+  let savedSearches = $state<SavedSearch[]>([]);
+  let saveName = $state<string | null>(null);
+  let saveError = $state<string | null>(null);
   let searchHits = $state<MessageSummary[]>([]);
   let searching = $state(false);
   let loading = $state(true);
@@ -473,6 +477,7 @@
   });
 
   onMount(() => {
+    void loadSavedSearches();
     if (browserPreview || session.syncedOnLaunch) return;
     session.syncedOnLaunch = true;
     void syncNow();
@@ -590,11 +595,28 @@
           ]
         : [];
 
+    const savedItems: SideMenuItem[] = savedSearches.map((entry) => ({
+      id: `search-${entry.id}`,
+      label: entry.name,
+      icon: 'search',
+      active: query.trim() === entry.query,
+      onremove: () => void removeSavedSearch(entry.id)
+    }));
+
     const menu: SideMenu = {
       title: streamTitle,
-      sections: [{ label: 'Inboxes', items: inboxes }, ...folderSection],
+      sections: [
+        { label: 'Inboxes', items: inboxes },
+        ...folderSection,
+        ...(savedItems.length > 0 ? [{ label: 'Saved searches', items: savedItems }] : [])
+      ],
       footer: { label: 'Add account' },
       onselect: (id) => {
+        if (id.startsWith('search-')) {
+          const entry = savedSearches.find((item) => `search-${item.id}` === id);
+          if (entry) onSearchInput(entry.query);
+          return;
+        }
         if (id === 'all') {
           scope = 'all';
           activeFolderId = null;
@@ -732,6 +754,67 @@
         }
       })();
     }, 160);
+  }
+
+  const SAVED_SEARCHES_SETTING = 'mail.savedSearches';
+
+  async function loadSavedSearches() {
+    if (browserPreview) return;
+    try {
+      const raw = await backend.getSetting(SAVED_SEARCHES_SETTING);
+      if (!raw) {
+        savedSearches = [];
+        return;
+      }
+      const parsed: unknown = JSON.parse(raw);
+      savedSearches = Array.isArray(parsed)
+        ? parsed.filter(
+            (entry): entry is SavedSearch =>
+              !!entry &&
+              typeof entry === 'object' &&
+              typeof (entry as SavedSearch).id === 'string' &&
+              typeof (entry as SavedSearch).name === 'string' &&
+              typeof (entry as SavedSearch).query === 'string'
+          )
+        : [];
+    } catch (err) {
+      error = errorText(err);
+    }
+  }
+
+  async function writeSavedSearches(next: SavedSearch[]) {
+    await backend.setSetting(SAVED_SEARCHES_SETTING, JSON.stringify(next));
+    savedSearches = next;
+  }
+
+  async function saveSavedSearch() {
+    const name = (saveName ?? '').trim();
+    const term = query.trim();
+    if (!name || !term) return;
+    saveError = null;
+    const existing = savedSearches.find(
+      (entry) => entry.name.toLowerCase() === name.toLowerCase()
+    );
+    const next = existing
+      ? savedSearches.map((entry) => (entry.id === existing.id ? { ...entry, query: term } : entry))
+      : [
+          ...savedSearches,
+          { id: `${Date.now().toString(36)}-${savedSearches.length}`, name, query: term }
+        ];
+    try {
+      await writeSavedSearches(next);
+      saveName = null;
+    } catch (err) {
+      saveError = errorText(err);
+    }
+  }
+
+  async function removeSavedSearch(id: string) {
+    try {
+      await writeSavedSearches(savedSearches.filter((entry) => entry.id !== id));
+    } catch (err) {
+      error = errorText(err);
+    }
   }
 
   // A search handed over by the command palette runs through the same debounced path a typed
@@ -942,6 +1025,20 @@
         >
           <Icon name="close" size={14} />
         </Button>
+        {#if saveName === null}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onclick={() => {
+              saveName = query.trim();
+              saveError = null;
+            }}
+            aria-label="Save this search"
+            title="Save this search"
+          >
+            <Icon name="star" size={14} />
+          </Button>
+        {/if}
       {/if}
       <Button
         variant="secondary"
@@ -959,6 +1056,34 @@
         <span class="hidden sm:inline">Compose</span>
       </Button>
     </div>
+
+    {#if saveName !== null}
+      <div class="flex shrink-0 flex-wrap items-center gap-2 border-t border-border/60 px-2.5 py-2">
+        <Input
+          value={saveName}
+          oninput={(e) => (saveName = e.currentTarget.value)}
+          placeholder="Name this search"
+          aria-label="Search name"
+          class="h-8 min-w-0 flex-1 text-xs"
+        />
+        <Button size="sm" onclick={() => void saveSavedSearch()} disabled={!saveName.trim()}>
+          Save
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          onclick={() => {
+            saveName = null;
+            saveError = null;
+          }}
+        >
+          Cancel
+        </Button>
+        {#if saveError}
+          <span class="min-w-0 text-[11px] text-destructive" role="alert">{saveError}</span>
+        {/if}
+      </div>
+    {/if}
 
     {#if queued > 0}
       <div class="flex shrink-0 items-center gap-2 px-3.5 pb-1.5 text-[11px] text-muted-foreground">

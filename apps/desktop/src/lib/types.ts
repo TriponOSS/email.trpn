@@ -162,6 +162,13 @@ export interface AddressBookInfo {
   url: string;
 }
 
+/** A named mail search pinned to the sidebar. */
+export interface SavedSearch {
+  id: string;
+  name: string;
+  query: string;
+}
+
 export interface CalendarEventInput {
   id: number | null;
   calendarId: number;

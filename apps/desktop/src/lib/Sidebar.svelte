@@ -36,12 +36,13 @@
           </p>
         {/if}
         {#each group.items as item (item.id)}
+          <div class="group flex items-center">
           <button
             type="button"
             disabled={item.disabled}
             aria-current={item.active ? 'true' : undefined}
             class={cn(
-              'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60 max-[900px]:justify-center max-[900px]:px-0',
+              'flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60 max-[900px]:justify-center max-[900px]:px-0',
               item.disabled ? 'cursor-default text-muted-foreground' : 'cursor-pointer',
               !item.disabled && item.active
                 ? 'bg-accent text-accent-foreground'
@@ -70,6 +71,18 @@
               </span>
             {/if}
           </button>
+          {#if item.onremove}
+            <button
+              type="button"
+              class="shrink-0 rounded-md p-1 text-muted-foreground opacity-0 transition-opacity outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/60 group-hover:opacity-100 max-[900px]:hidden"
+              aria-label={`Remove ${item.label}`}
+              title={`Remove ${item.label}`}
+              onclick={() => item.onremove?.()}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          {/if}
+          </div>
         {/each}
       {/each}
     </div>

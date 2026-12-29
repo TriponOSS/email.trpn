@@ -6,6 +6,8 @@ export interface SideMenuItem {
   active?: boolean;
   disabled?: boolean;
   dot?: string;
+  /** Present when the item can be removed from the sidebar. */
+  onremove?: () => void;
 }
 
 export interface SideMenuSection {

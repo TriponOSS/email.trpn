@@ -33,8 +33,12 @@ const SETTING_IDLE_PUSH: &str = "sync.idlePush";
 /// Minutes between automatic sync passes; `0` turns them off.
 const SETTING_SYNC_INTERVAL: &str = "sync.intervalMinutes";
 const SETTING_SYNC_INTERVAL_DEFAULT_MINUTES: i64 = 10;
-/// When the last automatic sync pass started.
+/// When the last automatic sync pass started; kept as the fallback stamp for older installs.
 const SETTING_LAST_SYNC: &str = "sync.lastRun";
+/// Prefix for one account's own sync interval, followed by its id.
+const SETTING_SYNC_INTERVAL_ACCOUNT: &str = "sync.intervalMinutes.";
+/// Prefix for when one account was last synced automatically, followed by its id.
+const SETTING_LAST_SYNC_ACCOUNT: &str = "sync.lastRun.";
 /// Setting that turns desktop notifications off when set to `0`.
 const SETTING_NOTIFICATIONS: &str = "ui.notifications";
 /// How often due event reminders are checked.
@@ -931,31 +935,31 @@ fn start_sync_for(
 
     let queued: Vec<i64> = accounts.iter().map(|account| account.id).collect();
     for account in accounts {
-        let store = Arc::clone(&state.store);
-        let app = app.clone();
-        std::thread::spawn(move || {
-            let outcome = sync_now(
-                &AppState {
-                    store: Arc::clone(&store),
-                },
-                &account,
-            );
-            let payload = match outcome {
-                Ok(report) => SyncEvent {
-                    account_id: account.id,
-                    report: Some(report),
-                    error: None,
-                },
-                Err(error) => SyncEvent {
-                    account_id: account.id,
-                    report: None,
-                    error: Some(error),
-                },
-            };
-            let _ = app.emit(SYNC_EVENT, payload);
-        });
+        spawn_account_sync(state, app, account);
     }
     Ok(queued)
+}
+
+/// Sync one account on its own thread and report the outcome as `trpn://sync`.
+fn spawn_account_sync(state: &AppState, app: &AppHandle, account: Account) {
+    let store = Arc::clone(&state.store);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let outcome = sync_now(&AppState { store }, &account);
+        let payload = match outcome {
+            Ok(report) => SyncEvent {
+                account_id: account.id,
+                report: Some(report),
+                error: None,
+            },
+            Err(error) => SyncEvent {
+                account_id: account.id,
+                report: None,
+                error: Some(error),
+            },
+        };
+        let _ = app.emit(SYNC_EVENT, payload);
+    });
 }
 
 /// Hand one message to SMTP on a worker thread, then keep a copy in the Sent folder.
@@ -2276,23 +2280,50 @@ fn flush_outbox(state: &AppState, app: &AppHandle) {
 /// Start a sync pass once the configured interval has elapsed since the last one.
 fn scheduled_sync(state: &AppState, app: &AppHandle) {
     let now = now_ts();
-    let interval_minutes = read_setting(state, SETTING_SYNC_INTERVAL)
+    let default_minutes = read_setting(state, SETTING_SYNC_INTERVAL)
         .and_then(|raw| raw.parse::<i64>().ok())
         .unwrap_or(SETTING_SYNC_INTERVAL_DEFAULT_MINUTES);
-    if interval_minutes <= 0 {
-        return;
-    }
-    let last_run = read_setting(state, SETTING_LAST_SYNC)
+    let legacy_last = read_setting(state, SETTING_LAST_SYNC)
         .and_then(|raw| raw.parse::<i64>().ok())
         .unwrap_or(0);
-    if now - last_run < interval_minutes * 60 {
-        return;
+    let accounts = match state.store.lock() {
+        Ok(store) => store.accounts().unwrap_or_default(),
+        Err(_) => return,
+    };
+
+    let mut started = false;
+    for account in accounts {
+        let minutes = match read_setting(
+            state,
+            &format!("{SETTING_SYNC_INTERVAL_ACCOUNT}{}", account.id),
+        )
+        .and_then(|raw| raw.parse::<i64>().ok())
+        {
+            Some(minutes) => minutes,
+            None => default_minutes,
+        };
+        if minutes <= 0 {
+            continue;
+        }
+        let last_run = read_setting(state, &format!("{SETTING_LAST_SYNC_ACCOUNT}{}", account.id))
+            .and_then(|raw| raw.parse::<i64>().ok())
+            .unwrap_or(legacy_last);
+        if now - last_run < minutes * 60 {
+            continue;
+        }
+        if let Ok(store) = state.store.lock() {
+            let _ = store.set_setting(
+                &format!("{SETTING_LAST_SYNC_ACCOUNT}{}", account.id),
+                &now.to_string(),
+            );
+        }
+        spawn_account_sync(state, app, account);
+        started = true;
     }
-    if let Ok(store) = state.store.lock() {
-        let _ = store.set_setting(SETTING_LAST_SYNC, &now.to_string());
+
+    if started {
+        let _ = start_calendar_sync_all(state, app);
     }
-    let _ = start_sync_for(state, app, None);
-    let _ = start_calendar_sync_all(state, app);
 }
 
 /// Refresh every connected calendar from the background worker.

@@ -217,6 +217,55 @@
     }
   }
 
+  // Per-account automatic sync interval overrides
+  let intervalDraft = $state<Record<number, string>>({});
+  let intervalFeedback = $state<Record<number, { ok: boolean; text: string }>>({});
+
+  const intervalKey = (accountId: number) => `sync.intervalMinutes.${accountId}`;
+
+  async function loadIntervals() {
+    const next: Record<number, string> = {};
+    await Promise.all(
+      accounts.map(async (account) => {
+        try {
+          next[account.id] = (await backend.getSetting(intervalKey(account.id))) ?? '';
+        } catch {
+          next[account.id] = '';
+        }
+      })
+    );
+    intervalDraft = next;
+  }
+
+  async function saveInterval(accountId: number) {
+    const raw = (intervalDraft[accountId] ?? '').trim();
+    const minutes = raw === '' ? null : Number(raw);
+    if (minutes !== null && (!Number.isInteger(minutes) || minutes < 0)) {
+      intervalFeedback = {
+        ...intervalFeedback,
+        [accountId]: { ok: false, text: 'Whole minutes, or 0 to stop checking this account.' }
+      };
+      return;
+    }
+    try {
+      await backend.setSetting(intervalKey(accountId), minutes === null ? '' : String(minutes));
+      intervalFeedback = {
+        ...intervalFeedback,
+        [accountId]: {
+          ok: true,
+          text:
+            minutes === null
+              ? 'Follows the default interval.'
+              : minutes === 0
+                ? 'Automatic checking is off for this account.'
+                : `Checked every ${minutes} minute${minutes === 1 ? '' : 's'}.`
+        }
+      };
+    } catch (err) {
+      intervalFeedback = { ...intervalFeedback, [accountId]: { ok: false, text: describe(err) } };
+    }
+  }
+
   // CardDAV address books
   let books = $state<AddressBookInfo[]>([]);
   let bookAccountId = $state('');
@@ -722,6 +771,7 @@
     } else if (active === 'accounts') {
       void loadProviderSignIn();
       void loadImportAccounts();
+      void loadIntervals();
     }
   });
 
@@ -1062,6 +1112,24 @@
                 <Button variant="ghost" size="sm" onclick={() => void syncAccount(account.id)}>
                   <Icon name="refresh" size={13} /> Sync now
                 </Button>
+                <span class="flex shrink-0 items-center gap-1.5">
+                  <Input
+                    value={intervalDraft[account.id] ?? ''}
+                    oninput={(e) =>
+                      (intervalDraft = {
+                        ...intervalDraft,
+                        [account.id]: e.currentTarget.value
+                      })}
+                    placeholder="Default"
+                    inputmode="numeric"
+                    aria-label={`Automatic sync interval for ${account.email}, in minutes`}
+                    class="h-8 w-20 text-xs"
+                  />
+                  <span class="text-[11px] text-muted-foreground">min</span>
+                  <Button variant="ghost" size="sm" onclick={() => void saveInterval(account.id)}>
+                    Save
+                  </Button>
+                </span>
                 {#if accountSync[account.id]}
                   <span
                     class={cn(
@@ -1071,6 +1139,17 @@
                     role="status"
                   >
                     {accountSync[account.id]}
+                  </span>
+                {/if}
+                {#if intervalFeedback[account.id]}
+                  <span
+                    class={cn(
+                      'min-w-0 text-[11px]',
+                      intervalFeedback[account.id].ok ? 'text-muted-foreground' : 'text-destructive'
+                    )}
+                    role="status"
+                  >
+                    {intervalFeedback[account.id].text}
                   </span>
                 {/if}
               </div>
