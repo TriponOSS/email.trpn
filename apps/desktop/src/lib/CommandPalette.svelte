@@ -5,6 +5,7 @@
   import type { MessageSummary, ViewId } from './types';
   import Icon from './Icon.svelte';
   import { cn } from './cn';
+  import { t } from './i18n.svelte';
 
   interface Props {
     instant: boolean;
@@ -48,10 +49,10 @@
   let listEl = $state<HTMLDivElement | null>(null);
   let syncUnsub: (() => void) | null = null;
 
-  const commands: Command[] = [
+  const commands: Command[] = $derived<Command[]>([
     {
       id: 'mail',
-      label: 'Go to Mail',
+      label: t('palette.mail'),
       icon: 'mail',
       hint: 'Ctrl+1',
       keywords: ['inbox', 'messages', 'folder'],
@@ -60,7 +61,7 @@
     },
     {
       id: 'calendar',
-      label: 'Go to Calendar',
+      label: t('palette.calendar'),
       icon: 'calendar',
       hint: 'Ctrl+2',
       keywords: ['events', 'agenda', 'schedule'],
@@ -69,7 +70,7 @@
     },
     {
       id: 'notes',
-      label: 'Go to Notes',
+      label: t('palette.notes'),
       icon: 'note',
       hint: 'Ctrl+3',
       keywords: ['notebook', 'memo'],
@@ -78,7 +79,7 @@
     },
     {
       id: 'settings',
-      label: 'Go to Settings',
+      label: t('palette.settings'),
       icon: 'settings',
       hint: 'Ctrl+4',
       keywords: ['preferences', 'accounts', 'config'],
@@ -87,7 +88,7 @@
     },
     {
       id: 'theme',
-      label: 'Toggle theme',
+      label: t('palette.theme'),
       icon: 'moon',
       hint: null,
       keywords: ['dark', 'light', 'appearance', 'colour', 'color'],
@@ -96,7 +97,7 @@
     },
     {
       id: 'add-account',
-      label: 'Add account',
+      label: t('palette.addAccount'),
       icon: 'plus',
       hint: null,
       keywords: ['connect', 'provider', 'sign in', 'login'],
@@ -105,14 +106,14 @@
     },
     {
       id: 'sync',
-      label: 'Sync now',
+      label: t('palette.syncNow'),
       icon: 'refresh',
       hint: null,
       keywords: ['fetch', 'refresh', 'download', 'check mail'],
       keepOpen: true,
       run: () => void runSync()
     }
-  ];
+  ]);
 
   const trimmed = $derived(query.trim());
 

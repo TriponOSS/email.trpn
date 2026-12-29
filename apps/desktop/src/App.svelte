@@ -10,6 +10,7 @@
   import AddAccountDialog from './lib/AddAccountDialog.svelte';
   import CommandPalette from './lib/CommandPalette.svelte';
   import { backend, browserPreview } from './lib/backend';
+  import { localeFor, setLocale, t } from './lib/i18n.svelte';
   import type { Account, AppInfo, ProviderPreset, ViewId } from './lib/types';
 
   let view = $state<ViewId>('mail');
@@ -62,6 +63,11 @@
 
     void (async () => {
       try {
+        setLocale(localeFor(await backend.getSetting('ui.language')));
+      } catch {
+        setLocale(localeFor(null));
+      }
+      try {
         appInfo = await backend.appInfo();
       } catch {
         // Keep the built-in defaults.
@@ -109,7 +115,7 @@
     href="#main"
     class="sr-only rounded-md bg-card px-3 py-2 text-sm text-foreground focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-50 focus:ring-2 focus:ring-ring/60"
   >
-    Skip to content
+    {t('app.skip')}
   </a>
   <Sidebar />
 

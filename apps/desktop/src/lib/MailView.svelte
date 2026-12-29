@@ -23,6 +23,7 @@
   } from './types';
   import { avatarTint, formatFullDate, formatTime, initials } from './format';
   import { sidemenu, type SideMenu, type SideMenuItem } from './sidemenu.svelte';
+  import { t } from './i18n.svelte';
   import { cn } from './cn';
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
@@ -1171,9 +1172,9 @@
         <Input
           value={query}
           oninput={(e) => onSearchInput(e.currentTarget.value)}
-          placeholder="Search all mail"
+          placeholder={t('mail.search')}
           class="h-8 pl-8 text-[13px]"
-          aria-label="Search all mail"
+          aria-label={t('mail.search')}
         />
       </div>
       {#if query}
@@ -1210,11 +1211,11 @@
         title="Fetch new mail"
       >
         <Icon name="refresh" size={15} />
-        <span class="hidden sm:inline">{syncing ? 'Syncing…' : 'Sync'}</span>
+        <span class="hidden sm:inline">{syncing ? t('mail.syncing') : t('mail.sync')}</span>
       </Button>
       <Button size="sm" class="shrink-0" onclick={composeNew} title="Compose a message">
         <Icon name="compose" size={15} />
-        <span class="hidden sm:inline">Compose</span>
+        <span class="hidden sm:inline">{t('mail.compose')}</span>
       </Button>
       {#if selected}
         <Button

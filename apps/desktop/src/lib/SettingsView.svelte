@@ -30,6 +30,7 @@
   } from './types';
   import { avatarTint, initials } from './format';
   import { sidemenu, type SideMenu } from './sidemenu.svelte';
+  import { localeFor, setLocale, t, type Locale } from './i18n.svelte';
   import { cn } from './cn';
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
@@ -69,16 +70,16 @@
     | 'sync'
     | 'about';
 
-  const categories: Array<{ id: Category; label: string; icon: string }> = [
-    { id: 'appearance', label: 'Appearance', icon: 'sun' },
-    { id: 'accounts', label: 'Accounts', icon: 'mail' },
-    { id: 'rules', label: 'Rules', icon: 'check' },
-    { id: 'contacts', label: 'Contacts', icon: 'note' },
-    { id: 'tags', label: 'Tags', icon: 'star' },
-    { id: 'signatures', label: 'Signatures', icon: 'compose' },
-    { id: 'sync', label: 'Sync', icon: 'refresh' },
-    { id: 'about', label: 'About', icon: 'shield' }
-  ];
+  const categories = $derived<Array<{ id: Category; label: string; icon: string }>>([
+    { id: 'appearance', label: t('settings.appearance'), icon: 'sun' },
+    { id: 'accounts', label: t('settings.accounts'), icon: 'mail' },
+    { id: 'rules', label: t('settings.rules'), icon: 'check' },
+    { id: 'contacts', label: t('settings.contacts'), icon: 'note' },
+    { id: 'tags', label: t('settings.tags'), icon: 'star' },
+    { id: 'signatures', label: t('settings.signatures'), icon: 'compose' },
+    { id: 'sync', label: t('settings.sync'), icon: 'refresh' },
+    { id: 'about', label: t('settings.about'), icon: 'shield' }
+  ]);
 
   let category = $state<Category>('appearance');
   let providers = $state<ProviderPreset[]>([]);
@@ -225,6 +226,32 @@
       ruleResult = count === 1 ? '1 cached message matched.' : `${count} cached messages matched.`;
     } catch (err) {
       error = describe(err);
+    }
+  }
+
+  // Language
+  let language = $state<string>('system');
+  let languageFeedback = $state<string | null>(null);
+
+  async function loadLanguage() {
+    try {
+      const stored = await backend.getSetting('ui.language');
+      language = stored === 'en' || stored === 'de' ? stored : 'system';
+    } catch {
+      language = 'system';
+    }
+    setLocale(localeFor(language === 'system' ? null : language));
+  }
+
+  async function chooseLanguage(value: string) {
+    language = value;
+    const locale: Locale = localeFor(value === 'system' ? null : value);
+    setLocale(locale);
+    try {
+      await backend.setSetting('ui.language', value === 'system' ? '' : value);
+      languageFeedback = value === 'system' ? 'Follows the system language.' : 'Saved.';
+    } catch (err) {
+      languageFeedback = describe(err);
     }
   }
 
@@ -870,6 +897,7 @@
   });
 
   onMount(() => {
+    void loadLanguage();
     let cancelled = false;
     let unsubscribe: (() => void) | null = null;
     let stopOAuth: (() => void) | null = null;
@@ -976,6 +1004,28 @@
       <p class="mt-3 text-xs text-muted-foreground">
         Type: Sora for text, Heming for titles and the wordmark.
       </p>
+
+      <div class="mt-4 h-px bg-border/60" aria-hidden="true"></div>
+
+      <div class="mt-4 flex flex-wrap items-center gap-2">
+        <span class="w-24 shrink-0 text-[13px] font-medium">{t('settings.language')}</span>
+        <Select
+          value={language}
+          options={[
+            { value: 'system', label: t('settings.language.system') },
+            { value: 'en', label: t('settings.language.en') },
+            { value: 'de', label: t('settings.language.de') }
+          ]}
+          onchange={(value) => void chooseLanguage(value)}
+          ariaLabel={t('settings.language')}
+          class="w-48"
+        />
+        {#if languageFeedback}
+          <span class="min-w-0 text-[11px] text-muted-foreground" role="status">
+            {languageFeedback}
+          </span>
+        {/if}
+      </div>
     </section>
   {:else if category === 'accounts'}
     <section class="pt-1">

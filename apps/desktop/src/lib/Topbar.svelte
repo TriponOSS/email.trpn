@@ -3,6 +3,7 @@
   import Badge from './components/ui/Badge.svelte';
   import Button from './components/ui/Button.svelte';
   import { cn } from './cn';
+  import { t } from './i18n.svelte';
   import type { ViewId } from './types';
 
   interface Props {
@@ -16,12 +17,12 @@
 
   let { view, preview, version, theme, onviewchange, ontheme }: Props = $props();
 
-  const nav: Array<{ id: ViewId; icon: string; label: string; key: string }> = [
-    { id: 'mail', icon: 'mail', label: 'Mail', key: 'Ctrl+1' },
-    { id: 'calendar', icon: 'calendar', label: 'Calendar', key: 'Ctrl+2' },
-    { id: 'notes', icon: 'note', label: 'Notes', key: 'Ctrl+3' },
-    { id: 'settings', icon: 'settings', label: 'Settings', key: 'Ctrl+4' }
-  ];
+  const nav = $derived<Array<{ id: ViewId; icon: string; label: string; key: string }>>([
+    { id: 'mail', icon: 'mail', label: t('nav.mail'), key: 'Ctrl+1' },
+    { id: 'calendar', icon: 'calendar', label: t('nav.calendar'), key: 'Ctrl+2' },
+    { id: 'notes', icon: 'note', label: t('nav.notes'), key: 'Ctrl+3' },
+    { id: 'settings', icon: 'settings', label: t('nav.settings'), key: 'Ctrl+4' }
+  ]);
 </script>
 
 <header class="flex h-12 shrink-0 items-center gap-2 rounded-lg px-3">
@@ -55,8 +56,8 @@
       variant="ghost"
       size="icon-sm"
       onclick={ontheme}
-      aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-      title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+      aria-label={theme === 'dark' ? t('nav.theme.toLight') : t('nav.theme.toDark')}
+      title={theme === 'dark' ? t('nav.theme.toLight') : t('nav.theme.toDark')}
     >
       <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} />
     </Button>

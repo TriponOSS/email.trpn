@@ -49,6 +49,9 @@ quiet: no telemetry, no cloud account, no background uploads.
   the change is mirrored with IMAP `CREATE`/`RENAME`/`DELETE` or JMAP `Mailbox/set`.
 - **Keyboard-first**: `Ctrl+1…4` for mail, calendar, notes, settings, and `Ctrl/Cmd+K` for the
   command palette.
+- **Two languages**: English and German cover the shell — navigation, the settings categories, the
+  command palette and the mail actions. Settings → Appearance switches it; the rest of the interface
+  is still English.
 - Dark theme by default, light theme one click away, reduced-motion respected.
 
 ## Design language
@@ -128,7 +131,7 @@ updating silently.
 | **M4** Proton | Free-plan adapter through Proton's open-source crypto libraries | planned |
 | **M5** Packaging | Signed AppImage/deb/rpm, Windows and macOS bundles, auto-update | 🔄 the deb builds on every push; the tag-driven release workflow builds deb/rpm/AppImage/nsis/msi/dmg into a draft release and has never run. Set `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_UPDATER_PUBKEY` and it also signs the updater manifest; Apple and Windows signing secrets are optional |
 | **M6** Power features | Command palette, tray + OS notifications, mbox/eml import, saved searches, per-account schedules | ✅ palette, tray, notifications, mbox/`.eml` import, saved searches and per-account schedules |
-| **M7** Ecosystem | CardDAV contacts, JMAP provider, plugin hooks, localisation, accessibility pass, portable mode | 🔄 CardDAV contacts, a JMAP provider, tags and folders, event hooks (see below), an accessibility pass and portable mode (`TRPN_DATA_DIR`, or a `portable.txt` marker beside the binary) landed; localisation planned |
+| **M7** Ecosystem | CardDAV contacts, JMAP provider, plugin hooks, localisation, accessibility pass, portable mode | 🔄 CardDAV contacts, a JMAP provider, tags and folders, event hooks (see below), an accessibility pass, portable mode (`TRPN_DATA_DIR`, or a `portable.txt` marker beside the binary) and an English/German catalogue for the app shell landed; the remaining views are still English |
 
 ## Hooks
 
