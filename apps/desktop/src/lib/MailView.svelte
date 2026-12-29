@@ -4,6 +4,7 @@
     backend,
     browserPreview,
     onAttachmentEvent,
+    onBackfillEvent,
     onCalendarEvent,
     onOutboxEvent,
     onSendEvent,
@@ -518,6 +519,31 @@
     await moveSelected('trash');
   }
 
+  let loadingOlder = $state(false);
+  let olderError = $state<string | null>(null);
+  let olderDone = $state(false);
+
+  /// Ask the backend for the next batch of older mail in the folder on screen.
+  async function loadOlder() {
+    if (typeof scope !== 'number') {
+      olderError = 'Open one account to fetch its older mail.';
+      return;
+    }
+    const folder = activeFolderId ?? folders.find((entry) => entry.role === 'inbox')?.id ?? null;
+    if (folder === null) {
+      olderError = 'Open a folder to fetch its older mail.';
+      return;
+    }
+    olderError = null;
+    loadingOlder = true;
+    try {
+      await backend.startBackfill(folder);
+    } catch (err) {
+      loadingOlder = false;
+      olderError = errorText(err);
+    }
+  }
+
   const accountOptions = $derived([
     { value: 'all', label: 'All accounts' },
     ...accounts.map((account) => ({
@@ -621,6 +647,14 @@
     void loadStream(scope, activeFolderId, sort);
   });
 
+  // Each folder starts with its own answer about older mail.
+  $effect(() => {
+    void activeFolderId;
+    loadingOlder = false;
+    olderError = null;
+    olderDone = false;
+  });
+
   onMount(() => {
     void loadSavedSearches();
     void loadTags();
@@ -632,6 +666,7 @@
   $effect(() => {
     let unlisten: (() => void) | undefined;
     let unlistenSend: (() => void) | undefined;
+    let unlistenBackfill: (() => void) | undefined;
     void onSendEvent((event) => {
       composer.sending = false;
       if (event.error) {
@@ -646,6 +681,21 @@
       void refreshFolders();
     }).then((off) => {
       unlistenSend = off;
+    });
+    void onBackfillEvent((event) => {
+      if (event.folderId !== activeFolderId) return;
+      loadingOlder = false;
+      if (event.error) {
+        olderError = event.error;
+        return;
+      }
+      olderDone = event.done;
+      if (event.added > 0) {
+        loadedKey = '';
+        void loadStream(scope, activeFolderId, sort);
+      }
+    }).then((off) => {
+      unlistenBackfill = off;
     });
     void onSyncEvent((event) => {
       syncing = false;
@@ -668,6 +718,7 @@
     return () => {
       unlisten?.();
       unlistenSend?.();
+      unlistenBackfill?.();
     };
   });
 
@@ -1567,6 +1618,27 @@
             </div>
           </div>
         {/each}
+        {#if !searching && typeof scope === 'number'}
+          <div class="flex flex-col items-center gap-1 px-3 py-3">
+            {#if olderError}
+              <p class="text-center text-[11px] text-destructive" role="alert">{olderError}</p>
+              <Button variant="ghost" size="sm" onclick={() => void loadOlder()}>
+                Try again
+              </Button>
+            {:else if olderDone}
+              <p class="text-[11px] text-muted-foreground">All mail in this folder is loaded.</p>
+            {:else}
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={loadingOlder}
+                onclick={() => void loadOlder()}
+              >
+                {loadingOlder ? 'Fetching older mail…' : 'Load older mail'}
+              </Button>
+            {/if}
+          </div>
+        {/if}
       {/if}
     </div>
   </Card>

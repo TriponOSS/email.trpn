@@ -214,10 +214,21 @@ impl Sidecar {
     }
 
     pub fn messages(&mut self, mailbox: &str, limit: usize) -> Result<Vec<Message>, MailError> {
+        self.messages_page(mailbox, limit, 0)
+    }
+
+    /// One page of a mailbox, newest page first, for walking towards older mail.
+    pub fn messages_page(
+        &mut self,
+        mailbox: &str,
+        limit: usize,
+        page: usize,
+    ) -> Result<Vec<Message>, MailError> {
         let result = self.call(json!({
             "command": "messages",
             "mailbox": mailbox,
             "limit": limit,
+            "page": page,
         }))?;
         serde_json::from_value(result)
             .map_err(|error| MailError::Config(format!("unexpected message list: {error}")))

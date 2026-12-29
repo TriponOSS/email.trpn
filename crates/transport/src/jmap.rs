@@ -411,7 +411,37 @@ pub fn emails(
     mailbox_id: &str,
     limit: usize,
 ) -> Result<Vec<Email>, MailError> {
+    newest(session, credential, mailbox_id, limit, None)
+}
+
+/// Messages received before a moment in time, newest first: the walk towards older mail.
+pub fn emails_before(
+    session: &Session,
+    credential: Credential<'_>,
+    mailbox_id: &str,
+    limit: usize,
+    before: i64,
+) -> Result<Vec<Email>, MailError> {
+    newest(session, credential, mailbox_id, limit, Some(before))
+}
+
+fn newest(
+    session: &Session,
+    credential: Credential<'_>,
+    mailbox_id: &str,
+    limit: usize,
+    before: Option<i64>,
+) -> Result<Vec<Email>, MailError> {
     let authorization = authorization(&session.username, credential);
+    // JMAP dates are UTCDate strings, so the cutoff is formatted the same way.
+    let mut filter = json!({ "inMailbox": mailbox_id });
+    if let Some(before) = before {
+        let stamp = chrono::DateTime::from_timestamp(before, 0)
+            .unwrap_or_default()
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        filter["before"] = Value::String(stamp);
+    }
     let query = call(
         session,
         &authorization,
@@ -419,7 +449,7 @@ pub fn emails(
         "Email/query",
         json!({
             "accountId": session.account_id,
-            "filter": { "inMailbox": mailbox_id },
+            "filter": filter,
             "sort": [{ "property": "receivedAt", "isAscending": false }],
             "limit": limit,
             "collapseThreads": false,

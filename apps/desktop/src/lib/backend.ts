@@ -65,6 +65,14 @@ export interface SyncEvent {
   error: string | null;
 }
 
+/** One step towards older mail in a folder. */
+export interface BackfillEvent {
+  folderId: number;
+  added: number;
+  done: boolean;
+  error: string | null;
+}
+
 export interface SendInput {
   accountId: number;
   draftId: number | null;
@@ -129,6 +137,7 @@ export function oauthClientSetting(provider: string): string {
 }
 
 const SYNC_EVENT = 'trpn://sync';
+const BACKFILL_EVENT = 'trpn://backfill';
 const SEND_EVENT = 'trpn://send';
 const CHECK_EVENT = 'trpn://check';
 const ATTACHMENT_EVENT = 'trpn://attachment';
@@ -149,6 +158,8 @@ export interface Backend {
   accountPasswordState(accountId: number): Promise<boolean>;
   /** Fetch mail on a worker thread; progress arrives through `onSyncEvent`. */
   startSync(accountId: number | null): Promise<number[]>;
+  /** Fetch one more batch of older mail; progress arrives through `onBackfillEvent`. */
+  startBackfill(folderId: number): Promise<void>;
   /** Send a message on a worker thread; the outcome arrives through `onSendEvent`. */
   startSend(input: SendInput): Promise<void>;
   /** Verify IMAP credentials on a worker thread; the result arrives through `onCheckEvent`. */
@@ -263,6 +274,7 @@ const tauriBackend: Backend = {
   clearAccountPassword: (accountId) => invoke<void>('clear_account_password', { accountId }),
   accountPasswordState: (accountId) => invoke<boolean>('account_password_state', { accountId }),
   startSync: (accountId) => invoke<number[]>('start_sync', { accountId }),
+  startBackfill: (folderId) => invoke<void>('start_backfill', { folderId }),
   startSend: (input) => invoke<void>('start_send', { input }),
   startCheck: (input) => invoke<void>('start_check', { input }),
   listFolders: (accountId) => invoke<Folder[]>('list_folders', { accountId }),
@@ -343,6 +355,14 @@ export const backend: Backend = isTauri ? tauriBackend : createBrowserBackend();
 export async function onSyncEvent(handler: (event: SyncEvent) => void): Promise<() => void> {
   if (!isTauri) return () => {};
   return listen<SyncEvent>(SYNC_EVENT, (event) => handler(event.payload));
+}
+
+/** Subscribe to older-mail progress. A no-op outside Tauri. */
+export async function onBackfillEvent(
+  handler: (event: BackfillEvent) => void
+): Promise<() => void> {
+  if (!isTauri) return () => {};
+  return listen<BackfillEvent>(BACKFILL_EVENT, (event) => handler(event.payload));
 }
 
 /** Subscribe to credential-check results. A no-op outside Tauri. */

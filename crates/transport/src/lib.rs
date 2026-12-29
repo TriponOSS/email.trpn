@@ -290,6 +290,17 @@ fn uid_set(uid: u32) -> String {
 
 /// Newest messages per folder in one sync pass, so a first run on a huge mailbox stays bounded.
 const SYNC_BATCH: usize = 200;
+
+/// What one step towards older mail brought in.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BackfillReport {
+    /// Messages added to the store by this step.
+    pub added: usize,
+    /// True once the server has nothing older left for the folder.
+    pub done: bool,
+}
+
 /// Recently cached messages whose server flags are re-read on every pass.
 const FLAG_REFRESH: i64 = 40;
 
@@ -378,67 +389,171 @@ pub fn sync_session<T: std::io::Read + std::io::Write>(
         wanted.truncate(SYNC_BATCH);
 
         if !wanted.is_empty() {
-            let sequence = wanted
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(",");
-            if let Ok(fetches) = session.uid_fetch(sequence, "(UID FLAGS RFC822)") {
-                for fetch in fetches.iter() {
-                    let Some(uid) = fetch.uid else { continue };
-                    if store.message_uid(folder.id, i64::from(uid))?.is_some() {
-                        continue;
-                    }
-                    let flags: Vec<String> =
-                        fetch.flags().iter().map(|flag| flag.to_string()).collect();
-                    let Some(body) = fetch.body().or_else(|| fetch.text()) else {
-                        continue;
-                    };
-                    let Some(parsed) = parse_message(body, &flags) else {
-                        continue;
-                    };
-                    let to_refs: Vec<&str> = parsed.to.iter().map(String::as_str).collect();
-                    let snippet = snippet_of(&parsed.body_text);
-                    let cleaned_html = parsed.body_html.as_deref().map(sanitize_html);
-                    let thread_id =
-                        store.assign_thread(account.id, &parsed.subject, parsed.date)?;
-                    let message_id = store.insert_message(&NewMessage {
-                        account_id: account.id,
-                        folder_id: folder.id,
-                        thread_id: Some(thread_id),
-                        uid: Some(i64::from(uid)),
-                        from_name: parsed.from_name.as_deref(),
-                        from_email: parsed.from_email.as_deref(),
-                        to: &to_refs,
-                        subject: &parsed.subject,
-                        snippet: &snippet,
-                        body_text: Some(&parsed.body_text),
-                        body_html: cleaned_html.as_deref(),
-                        date: parsed.date,
-                        is_read: parsed.is_read,
-                        is_starred: parsed.is_starred,
-                        has_attachments: !parsed.attachments.is_empty(),
-                        calendar_invite: parsed.invite.as_deref(),
-                    })?;
-                    for part in &parsed.attachments {
-                        store.insert_attachment(&NewAttachment {
-                            message_id,
-                            filename: &part.filename,
-                            mime: &part.mime,
-                            size: part.size,
-                        })?;
-                    }
-                    store.apply_rules(message_id)?;
-                    report.fetched += 1;
-                }
-            }
+            report.fetched += fetch_into_store(session, store, account, folder.id, &wanted)?;
         }
 
         refresh_flags(session, store, folder.id)?;
         store.set_folder_state(folder.id, uidvalidity, uidnext)?;
     }
 
+    // One folder per pass walks towards older mail. A failure here is not worth failing the pass
+    // over: the new mail above is already cached, and the UI can ask again on demand.
+    let pending = store.folders_to_backfill(account.id)?;
+    if let Some(folder) = pending.first() {
+        let _ = backfill_on(session, store, account, folder.id);
+    }
+
     Ok(report)
+}
+
+/// Fetch the messages behind these uids and write them into the store, newest first.
+fn fetch_into_store<T: std::io::Read + std::io::Write>(
+    session: AnySession<'_, T>,
+    store: &Store,
+    account: &Account,
+    folder_id: i64,
+    uids: &[u32],
+) -> Result<usize, MailError> {
+    if uids.is_empty() {
+        return Ok(0);
+    }
+    let sequence = uids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let fetches = session
+        .uid_fetch(sequence, "(UID FLAGS RFC822)")
+        .map_err(imap_err)?;
+    let mut added = 0;
+    for fetch in fetches.iter() {
+        let Some(uid) = fetch.uid else { continue };
+        if store.message_uid(folder_id, i64::from(uid))?.is_some() {
+            continue;
+        }
+        let flags: Vec<String> = fetch.flags().iter().map(|flag| flag.to_string()).collect();
+        let Some(body) = fetch.body().or_else(|| fetch.text()) else {
+            continue;
+        };
+        let Some(parsed) = parse_message(body, &flags) else {
+            continue;
+        };
+        let to_refs: Vec<&str> = parsed.to.iter().map(String::as_str).collect();
+        let snippet = snippet_of(&parsed.body_text);
+        let cleaned_html = parsed.body_html.as_deref().map(sanitize_html);
+        let thread_id = store.assign_thread(account.id, &parsed.subject, parsed.date)?;
+        let message_id = store.insert_message(&NewMessage {
+            account_id: account.id,
+            folder_id,
+            thread_id: Some(thread_id),
+            uid: Some(i64::from(uid)),
+            from_name: parsed.from_name.as_deref(),
+            from_email: parsed.from_email.as_deref(),
+            to: &to_refs,
+            subject: &parsed.subject,
+            snippet: &snippet,
+            body_text: Some(&parsed.body_text),
+            body_html: cleaned_html.as_deref(),
+            date: parsed.date,
+            is_read: parsed.is_read,
+            is_starred: parsed.is_starred,
+            has_attachments: !parsed.attachments.is_empty(),
+            calendar_invite: parsed.invite.as_deref(),
+        })?;
+        for part in &parsed.attachments {
+            store.insert_attachment(&NewAttachment {
+                message_id,
+                filename: &part.filename,
+                mime: &part.mime,
+                size: part.size,
+            })?;
+        }
+        store.apply_rules(message_id)?;
+        added += 1;
+    }
+    Ok(added)
+}
+
+/// Pull the next batch of older mail for one folder.
+///
+/// A first sync only caches the newest messages, so the rest of the mailbox is walked backwards a
+/// batch at a time: the app does one step per sync pass, and the UI can ask for another on demand.
+pub fn backfill_folder(
+    store: &Store,
+    account: &Account,
+    credential: Credential<'_>,
+    folder_id: i64,
+) -> Result<BackfillReport, MailError> {
+    let mut session = open_session(account, credential)?;
+    let report = backfill_on(&mut session, store, account, folder_id)?;
+    session.logout().map_err(imap_err)?;
+    Ok(report)
+}
+
+/// One step towards older mail, on a session that is already open.
+pub fn backfill_on<T: std::io::Read + std::io::Write>(
+    session: AnySession<'_, T>,
+    store: &Store,
+    account: &Account,
+    folder_id: i64,
+) -> Result<BackfillReport, MailError> {
+    let done_report = BackfillReport {
+        added: 0,
+        done: true,
+    };
+    let Some(mailbox) = store.folder_imap_name(folder_id)? else {
+        return Ok(done_report);
+    };
+    let (recorded, finished) = store.folder_backfill(folder_id)?;
+    if finished {
+        return Ok(done_report);
+    }
+
+    // Resume below the lowest uid already cached, or below where the last step stopped.
+    let lowest = match (store.lowest_uid(folder_id)?, recorded) {
+        (Some(cached), 0) => cached,
+        (Some(cached), recorded) => cached.min(recorded),
+        (None, recorded) => recorded,
+    };
+    if lowest <= 1 {
+        // Uids start at 1, so there is nothing older to fetch.
+        store.set_folder_backfill(folder_id, 0, true)?;
+        return Ok(done_report);
+    }
+
+    session.select(mailbox.as_str()).map_err(imap_err)?;
+    let range = format!("1:{}", lowest - 1);
+    let mut candidates: Vec<u32> = match session.uid_search(range.as_str()) {
+        Ok(found) => found.into_iter().collect(),
+        // Servers that reject UID SEARCH still give their uids up in a fetch.
+        Err(_) => session
+            .uid_fetch(range.as_str(), "(UID)")
+            .map_err(imap_err)?
+            .iter()
+            .filter_map(|fetch| fetch.uid)
+            .collect(),
+    };
+    candidates.retain(|uid| i64::from(*uid) < lowest);
+    candidates.sort_unstable_by(|a, b| b.cmp(a));
+    candidates.dedup();
+    let remaining = candidates.len();
+    candidates.truncate(SYNC_BATCH);
+    if candidates.is_empty() {
+        store.set_folder_backfill(folder_id, 0, true)?;
+        return Ok(done_report);
+    }
+
+    let added = fetch_into_store(session, store, account, folder_id, &candidates)?;
+    let next = candidates
+        .iter()
+        .copied()
+        .min()
+        .map(i64::from)
+        .unwrap_or(lowest);
+    // A short batch means the walk reached the start of the mailbox.
+    let done = remaining <= SYNC_BATCH;
+    store.set_folder_backfill(folder_id, next, done)?;
+    Ok(BackfillReport { added, done })
 }
 
 /// Newest messages one JMAP sync pass caches per mailbox.
@@ -476,43 +591,98 @@ pub fn sync_jmap_account(
         store.set_folder_imap_name(folder.id, &mailbox.id)?;
         report.folders += 1;
 
-        for email in jmap::emails(&session, credential, &mailbox.id, JMAP_BATCH)? {
-            if store
-                .server_message_id_in_folder(folder.id, &email.id)?
-                .is_some()
-            {
-                report.skipped += 1;
-                continue;
-            }
-            let to_refs: Vec<&str> = email.to.iter().map(String::as_str).collect();
-            let snippet = snippet_of(&email.body_text);
-            let cleaned_html = email.body_html.as_deref().map(sanitize_html);
-            let thread_id = store.assign_thread(account.id, &email.subject, email.received_at)?;
-            let message_id = store.insert_message(&NewMessage {
-                account_id: account.id,
-                folder_id: folder.id,
-                thread_id: Some(thread_id),
-                uid: None,
-                from_name: email.from_name.as_deref(),
-                from_email: email.from_email.as_deref(),
-                to: &to_refs,
-                subject: &email.subject,
-                snippet: &snippet,
-                body_text: Some(&email.body_text),
-                body_html: cleaned_html.as_deref(),
-                date: email.received_at,
-                is_read: email.is_read(),
-                is_starred: email.is_starred(),
-                has_attachments: email.has_attachment,
-                calendar_invite: None,
-            })?;
-            store.set_message_server_id(message_id, &email.id)?;
-            store.apply_rules(message_id)?;
-            report.fetched += 1;
-        }
+        let (added, skipped) = insert_jmap_emails(
+            store,
+            account,
+            folder.id,
+            jmap::emails(&session, credential, &mailbox.id, JMAP_BATCH)?,
+        )?;
+        report.fetched += added;
+        report.skipped += skipped;
     }
 
     Ok(report)
+}
+
+/// Write JMAP messages into the store, skipping the ones already cached.
+fn insert_jmap_emails(
+    store: &Store,
+    account: &Account,
+    folder_id: i64,
+    emails: Vec<jmap::Email>,
+) -> Result<(usize, usize), MailError> {
+    let mut added = 0;
+    let mut skipped = 0;
+    for email in emails {
+        if store
+            .server_message_id_in_folder(folder_id, &email.id)?
+            .is_some()
+        {
+            skipped += 1;
+            continue;
+        }
+        let to_refs: Vec<&str> = email.to.iter().map(String::as_str).collect();
+        let snippet = snippet_of(&email.body_text);
+        let cleaned_html = email.body_html.as_deref().map(sanitize_html);
+        let thread_id = store.assign_thread(account.id, &email.subject, email.received_at)?;
+        let message_id = store.insert_message(&NewMessage {
+            account_id: account.id,
+            folder_id,
+            thread_id: Some(thread_id),
+            uid: None,
+            from_name: email.from_name.as_deref(),
+            from_email: email.from_email.as_deref(),
+            to: &to_refs,
+            subject: &email.subject,
+            snippet: &snippet,
+            body_text: Some(&email.body_text),
+            body_html: cleaned_html.as_deref(),
+            date: email.received_at,
+            is_read: email.is_read(),
+            is_starred: email.is_starred(),
+            has_attachments: email.has_attachment,
+            calendar_invite: None,
+        })?;
+        store.set_message_server_id(message_id, &email.id)?;
+        store.apply_rules(message_id)?;
+        added += 1;
+    }
+    Ok((added, skipped))
+}
+
+/// Pull the next batch of older mail for one JMAP mailbox.
+///
+/// The walk goes backwards in time from the oldest message already cached, so new mail arriving
+/// meanwhile cannot push older messages out of reach.
+pub fn backfill_jmap_folder(
+    store: &Store,
+    account: &Account,
+    credential: Credential<'_>,
+    folder_id: i64,
+) -> Result<BackfillReport, MailError> {
+    let done_report = BackfillReport {
+        added: 0,
+        done: true,
+    };
+    let Some(mailbox_id) = store.folder_imap_name(folder_id)? else {
+        return Ok(done_report);
+    };
+    if store.folder_backfill(folder_id)?.1 {
+        return Ok(done_report);
+    }
+    let Some(before) = store.oldest_date(folder_id)? else {
+        store.set_folder_backfill(folder_id, 0, true)?;
+        return Ok(done_report);
+    };
+
+    let session = jmap_session(account, credential)?;
+    let emails = jmap::emails_before(&session, credential, &mailbox_id, JMAP_BATCH, before)?;
+    let short_page = emails.len() < JMAP_BATCH;
+    let (added, _) = insert_jmap_emails(store, account, folder_id, emails)?;
+    // A short page, or a page that brought nothing new, ends the walk.
+    let done = short_page || added == 0;
+    store.set_folder_backfill(folder_id, 0, done)?;
+    Ok(BackfillReport { added, done })
 }
 
 /// Read and star flags for one JMAP message.
@@ -661,55 +831,104 @@ pub fn sync_proton_account(
         store.set_folder_imap_name(folder.id, &mailbox.name)?;
         report.folders += 1;
 
-        for summary in sidecar.messages(&mailbox.name, PROTON_BATCH)? {
-            if store
-                .server_message_id_in_folder(folder.id, &summary.id)?
-                .is_some()
-            {
-                report.skipped += 1;
-                continue;
-            }
-            let body = sidecar.read(&summary.id)?;
-            let is_html = body.mime_type.contains("html");
-            let text = if is_html {
-                String::new()
-            } else {
-                body.body.clone()
-            };
-            let html = if is_html {
-                Some(sanitize_html(&body.body))
-            } else {
-                None
-            };
-            let plain = if text.is_empty() { &body.body } else { &text };
-            let snippet = snippet_of(plain);
-            let thread_id = store.assign_thread(account.id, &body.subject, body.time)?;
-            let to_refs: Vec<&str> = body.to.iter().map(String::as_str).collect();
-            let message_id = store.insert_message(&NewMessage {
-                account_id: account.id,
-                folder_id: folder.id,
-                thread_id: Some(thread_id),
-                uid: None,
-                from_name: None,
-                from_email: Some(&body.from),
-                to: &to_refs,
-                subject: &body.subject,
-                snippet: &snippet,
-                body_text: Some(plain),
-                body_html: html.as_deref(),
-                date: body.time,
-                is_read: !summary.unread,
-                is_starred: false,
-                has_attachments: !body.attachments.is_empty(),
-                calendar_invite: None,
-            })?;
-            store.set_message_server_id(message_id, &summary.id)?;
-            store.apply_rules(message_id)?;
-            report.fetched += 1;
-        }
+        let page = sidecar.messages(&mailbox.name, PROTON_BATCH)?;
+        let (added, skipped) = insert_proton_messages(store, account, folder.id, &mut sidecar, page)?;
+        report.fetched += added;
+        report.skipped += skipped;
     }
 
     Ok(report)
+}
+
+/// Write Proton messages into the store, decrypting each body, and skip the ones already cached.
+fn insert_proton_messages(
+    store: &Store,
+    account: &Account,
+    folder_id: i64,
+    sidecar: &mut proton_sidecar::Sidecar,
+    summaries: Vec<proton_sidecar::Message>,
+) -> Result<(usize, usize), MailError> {
+    let mut added = 0;
+    let mut skipped = 0;
+    for summary in summaries {
+        if store
+            .server_message_id_in_folder(folder_id, &summary.id)?
+            .is_some()
+        {
+            skipped += 1;
+            continue;
+        }
+        let body = sidecar.read(&summary.id)?;
+        let is_html = body.mime_type.contains("html");
+        let text = if is_html {
+            String::new()
+        } else {
+            body.body.clone()
+        };
+        let html = if is_html {
+            Some(sanitize_html(&body.body))
+        } else {
+            None
+        };
+        let plain = if text.is_empty() { &body.body } else { &text };
+        let snippet = snippet_of(plain);
+        let thread_id = store.assign_thread(account.id, &body.subject, body.time)?;
+        let to_refs: Vec<&str> = body.to.iter().map(String::as_str).collect();
+        let message_id = store.insert_message(&NewMessage {
+            account_id: account.id,
+            folder_id,
+            thread_id: Some(thread_id),
+            uid: None,
+            from_name: None,
+            from_email: Some(&body.from),
+            to: &to_refs,
+            subject: &body.subject,
+            snippet: &snippet,
+            body_text: Some(plain),
+            body_html: html.as_deref(),
+            date: body.time,
+            is_read: !summary.unread,
+            is_starred: false,
+            has_attachments: !body.attachments.is_empty(),
+            calendar_invite: None,
+        })?;
+        store.set_message_server_id(message_id, &summary.id)?;
+        store.apply_rules(message_id)?;
+        added += 1;
+    }
+    Ok((added, skipped))
+}
+
+/// Pull the next page of older mail for one Proton mailbox.
+///
+/// Proton's API pages a mailbox rather than filtering it by date, so the page number is the
+/// cursor. A page that brings nothing new ends the walk.
+pub fn backfill_proton_folder(
+    store: &Store,
+    account: &Account,
+    connection: &ProtonConnection<'_>,
+    folder_id: i64,
+) -> Result<BackfillReport, MailError> {
+    let done_report = BackfillReport {
+        added: 0,
+        done: true,
+    };
+    let Some(mailbox) = store.folder_imap_name(folder_id)? else {
+        return Ok(done_report);
+    };
+    let (cursor, finished) = store.folder_backfill(folder_id)?;
+    if finished {
+        return Ok(done_report);
+    }
+    // The first page is the newest mail, which the sync pass already cached.
+    let page = cursor.max(1) as usize;
+    let mut sidecar = proton_session(connection, account)?;
+    let summaries = sidecar.messages_page(&mailbox, PROTON_BATCH, page)?;
+    let short_page = summaries.len() < PROTON_BATCH;
+    let (added, _) = insert_proton_messages(store, account, folder_id, &mut sidecar, summaries)?;
+    let done = short_page || added == 0;
+    store.set_folder_backfill(folder_id, (page + 1) as i64, done)?;
+    Ok(BackfillReport { added, done })
 }
 
 /// Send one message through a Proton account, encrypting through the sidecar.

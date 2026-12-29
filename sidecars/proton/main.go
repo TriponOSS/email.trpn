@@ -42,6 +42,8 @@ type request struct {
 	Password  string   `json:"password,omitempty"`
 	Mailbox   string   `json:"mailbox,omitempty"`
 	Limit     int      `json:"limit,omitempty"`
+	// Page walks towards older mail: 0 is the newest page, and each step goes one page further.
+	Page      int      `json:"page,omitempty"`
 	MessageID string   `json:"messageId,omitempty"`
 	To        []string `json:"to,omitempty"`
 	CC        []string `json:"cc,omitempty"`
@@ -151,7 +153,7 @@ func (s *sidecar) handle(req request) (any, error) {
 	case "mailboxes":
 		return s.mailboxes(ctx)
 	case "messages":
-		return s.messages(ctx, req.Mailbox, req.Limit)
+		return s.messages(ctx, req.Mailbox, req.Limit, req.Page)
 	case "read":
 		return s.read(ctx, req.MessageID)
 	case "send":
@@ -386,12 +388,15 @@ func (s *sidecar) mailboxes(ctx context.Context) (any, error) {
 	return out, nil
 }
 
-func (s *sidecar) messages(ctx context.Context, mailboxName string, limit int) (any, error) {
+func (s *sidecar) messages(ctx context.Context, mailboxName string, limit, page int) (any, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
 	}
 	if limit <= 0 {
 		limit = 50
+	}
+	if page < 0 {
+		page = 0
 	}
 	filter := proton.MessageFilter{}
 	if mailboxName != "" {
@@ -409,7 +414,8 @@ func (s *sidecar) messages(ctx context.Context, mailboxName string, limit int) (
 			return nil, fmt.Errorf("no mailbox named %q", mailboxName)
 		}
 	}
-	metadata, err := s.client.GetMessageMetadata(ctx, filter)
+	// Page through the mailbox rather than reading all of it, so older mail can be walked.
+	metadata, err := s.client.GetMessageMetadataPage(ctx, page, limit, filter)
 	if err != nil {
 		return nil, fmt.Errorf("reading messages: %w", err)
 	}

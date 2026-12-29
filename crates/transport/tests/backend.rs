@@ -9,7 +9,7 @@ use std::net::TcpStream;
 use trpn_core::{AccountKind, FolderRole};
 use trpn_store::Store;
 use trpn_transport::{
-    append_on, build_message, check_session, delete_on, move_on, send_via, set_flags_on,
+    append_on, backfill_on, build_message, check_session, delete_on, move_on, send_via, set_flags_on,
     sync_session, OutgoingMessage,
 };
 
@@ -201,6 +201,74 @@ fn syncs_appends_and_writes_flags_back() {
         .expect("the uid reads")
         .expect("the moved message has a uid") as u32;
     delete_on(&mut session, "TrpnBackend", moved_uid).expect("the message deletes");
+
+    session.logout().expect("logout succeeds");
+}
+
+/// One message of the walk test, dated so the newest is the last one written.
+fn numbered_message(index: usize) -> Vec<u8> {
+    let stamp = 1_798_450_200 + index as i64;
+    let date = chrono::DateTime::from_timestamp(stamp, 0).expect("the stamp is in range");
+    format!(
+        "From: sender@localhost\r\nTo: trpn@localhost\r\nSubject: older mail {index}\r\n\
+         Date: {}\r\n\r\nbody of message {index}\r\n",
+        date.format("%a, %d %b %Y %H:%M:%S +0000")
+    )
+    .into_bytes()
+}
+
+#[test]
+fn walks_back_through_older_mail() {
+    let Some(server) = server() else {
+        eprintln!("TRPN_TEST_IMAP is unset; skipping the older-mail backend test");
+        return;
+    };
+    const TOTAL: usize = 205;
+
+    let store = Store::open_in_memory().expect("the store opens");
+    let account = account(&store, &server);
+    let mut session = connect(&server, &server.password);
+
+    // A folder of its own, so the walk is measured against a known mailbox.
+    let _ = session.create("TrpnOlder");
+    for index in 0..TOTAL {
+        append_on(&mut session, "TrpnOlder", &numbered_message(index))
+            .expect("the message appends");
+    }
+
+    sync_session(&mut session, &store, &account).expect("the first sync succeeds");
+    let target = store
+        .folders(account.id)
+        .expect("folders read")
+        .into_iter()
+        .find(|folder| folder.name.contains("TrpnOlder"))
+        .expect("the folder was synced");
+
+    // The first pass caches only the newest batch, so the rest arrives step by step.
+    let mut added = 0;
+    let mut done = false;
+    for _ in 0..8 {
+        let report = backfill_on(&mut session, &store, &account, target.id)
+            .expect("the walk towards older mail runs");
+        added += report.added;
+        done = report.done;
+        if done {
+            break;
+        }
+    }
+    assert!(done, "the walk towards older mail never finished");
+    assert!(added >= 1, "no older mail was fetched");
+
+    let all = store.messages(target.id, "date").expect("messages read");
+    assert_eq!(
+        all.len(),
+        TOTAL,
+        "the folder should hold every message once the walk is done"
+    );
+    assert!(
+        all.iter().any(|message| message.subject == "older mail 0"),
+        "the oldest message never arrived"
+    );
 
     session.logout().expect("logout succeeds");
 }

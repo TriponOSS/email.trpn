@@ -290,6 +290,12 @@ ALTER TABLE messages ADD COLUMN jmap_id TEXT;
 CREATE INDEX idx_messages_jmap ON messages(folder_id, jmap_id);
 "#;
 
+/// Where the walk towards older mail has reached, per folder: a uid for IMAP, a page for Proton.
+const MIGRATION_008: &str = r#"
+ALTER TABLE folders ADD COLUMN backfill_cursor INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE folders ADD COLUMN backfill_done INTEGER NOT NULL DEFAULT 0;
+"#;
+
 const MIGRATION_007: &str = r#"
 ALTER TABLE messages RENAME COLUMN jmap_id TO server_id;
 
@@ -419,7 +425,105 @@ impl Store {
             self.conn.execute_batch(MIGRATION_007)?;
             self.conn.pragma_update(None, "user_version", 7)?;
         }
+        if version < 8 {
+            self.conn.execute_batch(MIGRATION_008)?;
+            self.conn.pragma_update(None, "user_version", 8)?;
+        }
         Ok(())
+    }
+
+    // ---- walking back through older mail ----
+
+    /// Where the walk towards older mail stands: the lowest uid cached, and whether the server
+    /// had nothing older left.
+    pub fn folder_backfill(&self, folder_id: i64) -> Result<(i64, bool), StoreError> {
+        let state = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(backfill_cursor, 0), COALESCE(backfill_done, 0)
+                 FROM folders WHERE id = ?1",
+                params![folder_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0)),
+            )
+            .optional()?;
+        Ok(state.unwrap_or((0, false)))
+    }
+
+    /// Record how far the walk towards older mail has reached.
+    pub fn set_folder_backfill(
+        &self,
+        folder_id: i64,
+        cursor: i64,
+        done: bool,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE folders SET backfill_cursor = ?1, backfill_done = ?2 WHERE id = ?3",
+            params![cursor, i64::from(done), folder_id],
+        )?;
+        Ok(())
+    }
+
+    /// One folder by id.
+    pub fn folder_by_id(&self, folder_id: i64) -> Result<Option<Folder>, StoreError> {
+        let folder = self
+            .conn
+            .query_row(
+                "SELECT id, account_id, name, role FROM folders WHERE id = ?1",
+                params![folder_id],
+                |row| {
+                    Ok(Folder {
+                        id: row.get(0)?,
+                        account_id: row.get(1)?,
+                        name: row.get(2)?,
+                        role: FolderRole::from_db(&row.get::<_, String>(3)?),
+                        unread: 0,
+                        total: 0,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(folder)
+    }
+
+    /// The oldest message date cached for a folder, where the walk towards older mail resumes.
+    pub fn oldest_date(&self, folder_id: i64) -> Result<Option<i64>, StoreError> {
+        let oldest = self.conn.query_row(
+            "SELECT MIN(date) FROM messages WHERE folder_id = ?1",
+            params![folder_id],
+            |row| row.get::<_, Option<i64>>(0),
+        )?;
+        Ok(oldest)
+    }
+
+    /// The lowest uid cached for a folder, which is where older mail resumes from.
+    pub fn lowest_uid(&self, folder_id: i64) -> Result<Option<i64>, StoreError> {
+        let lowest = self.conn.query_row(
+            "SELECT MIN(uid) FROM messages WHERE folder_id = ?1 AND uid IS NOT NULL",
+            params![folder_id],
+            |row| row.get::<_, Option<i64>>(0),
+        )?;
+        Ok(lowest)
+    }
+
+    /// Folders that still have mail older than what is cached, for the account given.
+    pub fn folders_to_backfill(&self, account_id: i64) -> Result<Vec<Folder>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.id, f.account_id, f.name, f.role, 0, 0
+             FROM folders f
+             WHERE f.account_id = ?1 AND COALESCE(f.backfill_done, 0) = 0 AND f.imap_name IS NOT NULL
+             ORDER BY f.id",
+        )?;
+        let rows = stmt.query_map(params![account_id], |row| {
+            Ok(Folder {
+                id: row.get(0)?,
+                account_id: row.get(1)?,
+                name: row.get(2)?,
+                role: FolderRole::from_db(&row.get::<_, String>(3)?),
+                unread: row.get(4)?,
+                total: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     // ---- accounts & folders ----

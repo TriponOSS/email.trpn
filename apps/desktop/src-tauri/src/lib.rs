@@ -15,6 +15,7 @@ use trpn_store::Store;
 const KEYRING_SERVICE: &str = "mail.trpn.desktop";
 
 const SYNC_EVENT: &str = "trpn://sync";
+const BACKFILL_EVENT: &str = "trpn://backfill";
 const SEND_EVENT: &str = "trpn://send";
 const CHECK_EVENT: &str = "trpn://check";
 const ATTACHMENT_EVENT: &str = "trpn://attachment";
@@ -64,6 +65,16 @@ struct AppState {
 struct SyncEvent {
     account_id: i64,
     report: Option<trpn_transport::SyncReport>,
+    error: Option<String>,
+}
+
+/// Outcome of one step towards older mail.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackfillEvent {
+    folder_id: i64,
+    added: usize,
+    done: bool,
     error: Option<String>,
 }
 
@@ -1227,6 +1238,77 @@ fn start_sync_for(
         spawn_account_sync(state, app, account);
     }
     Ok(queued)
+}
+
+/// Fetch one more batch of older mail for a folder; the outcome arrives as `trpn://backfill`.
+#[tauri::command]
+fn start_backfill(folder_id: i64, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let account = {
+        let store = state.store.lock().map_err(err)?;
+        let folder = store
+            .folder_by_id(folder_id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown folder {folder_id}"))?;
+        store
+            .account(folder.account_id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown account {}", folder.account_id))?
+    };
+    let store = Arc::clone(&state.store);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let state = AppState { store };
+        let payload = match backfill_once(&state, &account, folder_id) {
+            Ok(report) => BackfillEvent {
+                folder_id,
+                added: report.added,
+                done: report.done,
+                error: None,
+            },
+            Err(error) => BackfillEvent {
+                folder_id,
+                added: 0,
+                done: false,
+                error: Some(error),
+            },
+        };
+        let _ = app.emit(BACKFILL_EVENT, payload);
+    });
+    Ok(())
+}
+
+/// One step towards older mail for a folder, on the store's second connection.
+fn backfill_once(
+    state: &AppState,
+    account: &Account,
+    folder_id: i64,
+) -> Result<trpn_transport::BackfillReport, String> {
+    let secret = account_secret(state, account)?
+        .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
+    let store = background_store(&state.store)?;
+    match account.kind {
+        trpn_core::AccountKind::Jmap => trpn_transport::backfill_jmap_folder(
+            &store,
+            account,
+            secret.credential(),
+            folder_id,
+        )
+        .map_err(err),
+        trpn_core::AccountKind::ProtonApi => {
+            let (program, session) = proton_paths_for(state)?;
+            let password = stored_password(account.id)?;
+            let mailbox = stored_mailbox_password(account.id)?;
+            let connection = trpn_transport::ProtonConnection {
+                program: &program,
+                state: &session,
+                password: password.as_deref(),
+                mailbox_password: mailbox.as_deref(),
+            };
+            trpn_transport::backfill_proton_folder(&store, account, &connection, folder_id).map_err(err)
+        }
+        _ => trpn_transport::backfill_folder(&store, account, secret.credential(), folder_id)
+            .map_err(err),
+    }
 }
 
 /// Sync one account on its own thread and report the outcome as `trpn://sync`.
@@ -3078,6 +3160,7 @@ pub fn run() {
             clear_account_password,
             account_password_state,
             start_sync,
+            start_backfill,
             start_send,
             start_check,
             list_folders,
