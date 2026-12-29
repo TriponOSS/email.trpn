@@ -181,11 +181,22 @@ impl Sidecar {
     }
 
     /// Sign in and unlock the account keys; only needed the first time.
-    pub fn login(&mut self, username: &str, password: &str) -> Result<(), MailError> {
+    ///
+    /// `mailbox_password` is for accounts that unlock their keys with a password of their own
+    /// (Proton's two-password mode); `None` means the login password unlocks them.
+    pub fn login(
+        &mut self,
+        username: &str,
+        password: &str,
+        two_factor: Option<&str>,
+        mailbox_password: Option<&str>,
+    ) -> Result<(), MailError> {
         self.call(json!({
             "command": "login",
             "username": username,
             "password": password,
+            "twoFactor": two_factor,
+            "mailboxPassword": mailbox_password,
         }))?;
         Ok(())
     }

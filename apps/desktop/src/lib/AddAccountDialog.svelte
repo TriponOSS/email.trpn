@@ -24,6 +24,7 @@
   let password = $state('');
   let username = $state('');
   let jmapUrl = $state('');
+  let mailboxPassword = $state('');
   let imapHost = $state('');
   let imapPort = $state('');
   let smtpHost = $state('');
@@ -202,7 +203,8 @@
         username: username.trim() || email.trim(),
         password,
         jmapUrl: jmapUrl.trim() || null,
-        provider: selected?.id ?? null
+        provider: selected?.id ?? null,
+        mailboxPassword: mailboxPassword || null
       });
     } catch (err) {
       testing = false;
@@ -220,6 +222,7 @@
     smtpHost = preset.smtpHost ?? '';
     smtpPort = preset.smtpPort ? String(preset.smtpPort) : '';
     jmapUrl = '';
+    mailboxPassword = '';
     username = '';
     manualOpen = preset.imapHost === null && preset.kind !== 'jmap';
     appPasswordMode = false;
@@ -253,7 +256,8 @@
         smtpPort: portValue(smtpPort),
         username: username.trim() || null,
         password: password || null,
-        jmapUrl: selected.kind === 'jmap' ? jmapUrl.trim() || null : null
+        jmapUrl: selected.kind === 'jmap' ? jmapUrl.trim() || null : null,
+        mailboxPassword: selected.id === 'proton' ? mailboxPassword || null : null
       });
       oncreated(created);
       onclose();
@@ -434,6 +438,21 @@
           </label>
 
           {#if selected?.id === 'proton'}
+            <label class="block">
+              <span class="mb-1.5 block text-xs font-medium">Mailbox password (optional)</span>
+              <Input
+                value={mailboxPassword}
+                oninput={(e) => (mailboxPassword = e.currentTarget.value)}
+                type="password"
+                placeholder="Only when it differs from the account password"
+                autocomplete="off"
+              />
+              <span class="mt-1.5 block text-[11px] text-muted-foreground">
+                Accounts with two-factor sign-in often unlock their keys with a mailbox password of
+                their own. Leave this empty when your account uses one password.
+              </span>
+            </label>
+
             <div class="flex flex-wrap items-center gap-2">
               <Button variant="outline" size="sm" onclick={() => void openProtonWindow()}>
                 <Icon name="shield" size={14} />

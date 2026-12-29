@@ -583,6 +583,8 @@ pub struct ProtonConnection<'a> {
     pub program: &'a Path,
     pub state: &'a Path,
     pub password: Option<&'a str>,
+    /// Unlocks the keys when the account keeps that password separate from the login one.
+    pub mailbox_password: Option<&'a str>,
 }
 
 /// Open the Proton sidecar, signing in with the password when one is given and resuming the stored
@@ -593,7 +595,9 @@ fn proton_session(
 ) -> Result<proton_sidecar::Sidecar, MailError> {
     let mut sidecar = proton_sidecar::Sidecar::start(connection.program, connection.state)?;
     match connection.password {
-        Some(password) => sidecar.login(&account.email, password)?,
+        Some(password) => {
+            sidecar.login(&account.email, password, None, connection.mailbox_password)?
+        }
         None => sidecar.resume()?,
     }
     Ok(sidecar)
@@ -605,9 +609,10 @@ pub fn check_proton_login(
     state: &Path,
     username: &str,
     password: &str,
+    mailbox_password: Option<&str>,
 ) -> Result<usize, MailError> {
     let mut sidecar = proton_sidecar::Sidecar::start(program, state)?;
-    sidecar.login(username, password)?;
+    sidecar.login(username, password, None, mailbox_password)?;
     Ok(sidecar.mailboxes()?.len())
 }
 

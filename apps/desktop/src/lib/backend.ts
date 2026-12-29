@@ -49,6 +49,8 @@ export interface AddAccountInput {
   password?: string | null;
   /** JMAP session address, for providers whose kind is `jmap`. */
   jmapUrl?: string | null;
+  /** Proton only: the password that unlocks the keys, when it differs from the login one. */
+  mailboxPassword?: string | null;
 }
 
 export interface SyncReport {
@@ -86,6 +88,8 @@ export interface CheckInput {
   jmapUrl?: string | null;
   /** Provider preset id, so the check knows which transport to use. */
   provider?: string | null;
+  /** Proton only: the password that unlocks the keys, when it differs from the login one. */
+  mailboxPassword?: string | null;
 }
 
 export interface CheckResultEvent {

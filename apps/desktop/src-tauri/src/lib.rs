@@ -96,6 +96,8 @@ struct CheckInput {
     jmap_url: Option<String>,
     /// The provider preset id, so the check knows which transport to use.
     provider: Option<String>,
+    /// Proton only: the password that unlocks the keys, when it differs from the login one.
+    mailbox_password: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -494,6 +496,25 @@ fn stored_password(account_id: i64) -> Result<Option<String>, String> {
     }
 }
 
+/// Keyring entry for the password that unlocks an account's keys when it is not the login one.
+fn mailbox_keyring_entry(account_id: i64) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, &format!("account-{account_id}-mailbox")).map_err(err)
+}
+
+fn stored_mailbox_password(account_id: i64) -> Result<Option<String>, String> {
+    match mailbox_keyring_entry(account_id)?.get_password() {
+        Ok(password) => Ok(Some(password)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn store_mailbox_password(account_id: i64, password: &str) -> Result<(), String> {
+    mailbox_keyring_entry(account_id)?
+        .set_password(password)
+        .map_err(err)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AddAccountInput {
@@ -508,6 +529,8 @@ struct AddAccountInput {
     password: Option<String>,
     /// JMAP session address for accounts whose provider speaks JMAP.
     jmap_url: Option<String>,
+    /// Proton only: the password that unlocks the keys, when it differs from the login one.
+    mailbox_password: Option<String>,
 }
 
 #[tauri::command]
@@ -641,6 +664,14 @@ fn add_account(input: AddAccountInput, state: State<'_, AppState>) -> Result<Acc
     account.username = username;
     account.jmap_url = jmap_url;
     account.has_password = stored_password(account.id)?.is_some();
+    if let Some(mailbox_password) = input
+        .mailbox_password
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        store_mailbox_password(account.id, mailbox_password)?;
+    }
     Ok(account)
 }
 
@@ -824,10 +855,14 @@ fn push_flags(state: &AppState, message_id: i64, seen: bool, flagged: bool) {
                 let Ok(password) = stored_password(account.id) else {
                     return;
                 };
+                let Ok(mailbox) = stored_mailbox_password(account.id) else {
+                    return;
+                };
                 let connection = trpn_transport::ProtonConnection {
                     program: &program,
                     state: &session,
                     password: password.as_deref(),
+                    mailbox_password: mailbox.as_deref(),
                 };
                 let _ = trpn_transport::proton_set_flags(
                     &connection,
@@ -886,10 +921,14 @@ fn push_delete(state: &AppState, message_id: i64) {
                 let Ok(password) = stored_password(account.id) else {
                     return;
                 };
+                let Ok(mailbox) = stored_mailbox_password(account.id) else {
+                    return;
+                };
                 let connection = trpn_transport::ProtonConnection {
                     program: &program,
                     state: &session,
                     password: password.as_deref(),
+                    mailbox_password: mailbox.as_deref(),
                 };
                 let _ = trpn_transport::proton_delete(&connection, &account, &server_id);
             }
@@ -931,10 +970,14 @@ fn push_proton_move(
         let Ok(password) = stored_password(account.id) else {
             return;
         };
+        let Ok(mailbox) = stored_mailbox_password(account.id) else {
+            return;
+        };
         let connection = trpn_transport::ProtonConnection {
             program: &program,
             state: &session,
             password: password.as_deref(),
+            mailbox_password: mailbox.as_deref(),
         };
         let _ = trpn_transport::proton_move(&connection, &account, &server_id, &from, &to);
     });
@@ -1007,10 +1050,12 @@ fn deliver_message(
         trpn_core::AccountKind::ProtonApi => {
             let (program, session) = proton_paths(app)?;
             let password = stored_password(account.id)?;
+            let mailbox = stored_mailbox_password(account.id)?;
             let connection = trpn_transport::ProtonConnection {
                 program: &program,
                 state: &session,
                 password: password.as_deref(),
+                mailbox_password: mailbox.as_deref(),
             };
             trpn_transport::proton_send(account, &connection, message)
         }
@@ -1256,12 +1301,13 @@ fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
                         return;
                     }
                 };
-                trpn_transport::check_proton_login(
-                    &program,
-                    &session,
-                    &input.username,
-                    &input.password,
-                )
+            trpn_transport::check_proton_login(
+                &program,
+                &session,
+                &input.username,
+                &input.password,
+                input.mailbox_password.as_deref(),
+            )
             }
             _ => match input.jmap_url.as_deref() {
                 Some(url) => trpn_transport::check_jmap_login(
@@ -2331,10 +2377,12 @@ fn sync_now(state: &AppState, account: &Account) -> Result<trpn_transport::SyncR
         trpn_core::AccountKind::ProtonApi => {
             let (program, session) = proton_paths_for(state)?;
             let password = stored_password(account.id)?;
+            let mailbox = stored_mailbox_password(account.id)?;
             let connection = trpn_transport::ProtonConnection {
                 program: &program,
                 state: &session,
                 password: password.as_deref(),
+                mailbox_password: mailbox.as_deref(),
             };
             trpn_transport::sync_proton_account(&store, account, &connection)
         }

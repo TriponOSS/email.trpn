@@ -48,6 +48,9 @@ type request struct {
 	Subject   string   `json:"subject,omitempty"`
 	Body      string   `json:"body,omitempty"`
 	TwoFactor string   `json:"twoFactor,omitempty"`
+	// MailboxPassword unlocks the keys when an account keeps it separate from the login password
+	// (Proton calls this "two-password mode"); empty means the login password unlocks them.
+	MailboxPassword string `json:"mailboxPassword,omitempty"`
 	Read      *bool    `json:"read,omitempty"`
 	Starred   *bool    `json:"starred,omitempty"`
 	MoveFrom  string   `json:"moveFrom,omitempty"`
@@ -142,7 +145,7 @@ func (s *sidecar) handle(req request) (any, error) {
 	case "selftest":
 		return selftest()
 	case "login":
-		return s.login(ctx, req.Username, req.Password, req.TwoFactor)
+		return s.login(ctx, req.Username, req.Password, req.TwoFactor, req.MailboxPassword)
 	case "resume":
 		return s.resume(ctx)
 	case "mailboxes":
@@ -200,7 +203,7 @@ func selftest() (any, error) {
 }
 
 // login signs in, unlocks the address keys, and remembers the session.
-func (s *sidecar) login(ctx context.Context, username, password, twoFactor string) (any, error) {
+func (s *sidecar) login(ctx context.Context, username, password, twoFactor, mailboxPassword string) (any, error) {
 	if username == "" || password == "" {
 		return nil, errors.New("login needs a username and a password")
 	}
@@ -210,6 +213,10 @@ func (s *sidecar) login(ctx context.Context, username, password, twoFactor strin
 	}
 	s.client = client
 	s.auth = auth
+	keyPassword := password
+	if mailboxPassword != "" {
+		keyPassword = mailboxPassword
+	}
 	if auth.TwoFA.Enabled&proton.HasTOTP != 0 {
 		if twoFactor == "" {
 			return nil, errors.New(
@@ -219,7 +226,7 @@ func (s *sidecar) login(ctx context.Context, username, password, twoFactor strin
 			return nil, fmt.Errorf("the two-factor code was refused: %w", err)
 		}
 	}
-	if err := s.unlock(ctx, []byte(password)); err != nil {
+	if err := s.unlock(ctx, []byte(keyPassword)); err != nil {
 		return nil, err
 	}
 	if err := s.save(); err != nil {
