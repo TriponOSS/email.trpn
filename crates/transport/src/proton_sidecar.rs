@@ -87,14 +87,22 @@ pub fn locate() -> Option<PathBuf> {
 }
 
 impl Sidecar {
-    /// Start the sidecar, keeping its session in `state`.
+    /// Start the sidecar, keeping its session in `state` and its diagnostics in `state.log`.
     pub fn start(program: &Path, state: &Path) -> Result<Self, MailError> {
+        // The helper reports what Proton answered; keeping it beside the session means a failed
+        // sign-in leaves evidence instead of vanishing.
+        let stderr = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(state.with_extension("log"))
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
         let mut child = Command::new(program)
             .arg("--state")
             .arg(state)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .spawn()
             .map_err(|error| {
                 MailError::Config(format!(
@@ -352,6 +360,11 @@ mod tests {
         };
         let state = std::env::temp_dir().join(format!("trpn-proton-{}.json", std::process::id()));
         let mut sidecar = Sidecar::start(&program, &state).expect("the helper starts");
+        // Diagnostics are written next to the session file, not thrown away.
+        assert!(
+            state.with_extension("log").is_file(),
+            "the helper's stderr should be kept beside its session"
+        );
         sidecar
             .selftest()
             .expect("the offline crypto round trip succeeds");
@@ -366,5 +379,6 @@ mod tests {
             .selftest()
             .expect("the helper keeps answering after an error");
         let _ = std::fs::remove_file(&state);
+        let _ = std::fs::remove_file(state.with_extension("log"));
     }
 }

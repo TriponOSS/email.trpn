@@ -206,7 +206,7 @@ func (s *sidecar) login(ctx context.Context, username, password, twoFactor strin
 	}
 	client, auth, err := s.manager.NewClientWithLogin(ctx, username, []byte(password))
 	if err != nil {
-		return nil, fmt.Errorf("sign-in failed: %w", err)
+		return nil, signInError(err)
 	}
 	s.client = client
 	s.auth = auth
@@ -268,6 +268,25 @@ func (s *sidecar) summary(ctx context.Context) (any, error) {
 		"address":   s.address,
 		"addresses": sendable,
 	}, nil
+}
+
+// signInError turns Proton's own words into something a user can act on.
+func signInError(err error) error {
+	text := err.Error()
+	switch {
+	case strings.Contains(text, "CAPTCHA"):
+		return errors.New(
+			"Proton asked for a CAPTCHA. Sign in once at https://account.proton.me in a browser " +
+				"on this network, then try again: Proton challenges sign-ins from unfamiliar addresses")
+	case strings.Contains(text, "Invalid login credentials"),
+		strings.Contains(text, "800"),
+		strings.Contains(text, "401"):
+		return fmt.Errorf("Proton refused the account password (check it, and use the account "+
+			"password rather than a mailbox password): %w", err)
+	case strings.Contains(text, "9001"), strings.Contains(text, "human verification"):
+		return fmt.Errorf("Proton wants human verification for this address: %w", err)
+	}
+	return fmt.Errorf("sign-in failed: %w", err)
 }
 
 // unlock opens the user keyring and the address keyring with the account password.
