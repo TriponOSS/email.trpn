@@ -505,6 +505,7 @@ mod tests {
             smtp_host: Some("127.0.0.1".into()),
             smtp_port: Some(1025),
             username: None,
+            jmap_url: None,
             has_password: false,
         };
         let json = serde_json::to_string(&account).unwrap();
@@ -512,5 +513,6 @@ mod tests {
         assert!(json.contains("\"kind\":\"protonBridge\""));
         assert!(json.contains("\"imapPort\":1143"));
         assert!(json.contains("\"hasPassword\":false"));
+        assert!(json.contains("\"jmapUrl\":null"));
     }
 }
