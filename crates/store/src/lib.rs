@@ -362,6 +362,11 @@ impl Store {
         Self::init(conn)
     }
 
+    /// Path of the database file, when it is on disk.
+    pub fn path(&self) -> Option<String> {
+        self.conn.path().map(str::to_string)
+    }
+
     /// A second connection to the same database file, so long-running work never holds up
     /// callers of this one. An in-memory store has no file to share.
     pub fn reopen(&self) -> Result<Self, StoreError> {

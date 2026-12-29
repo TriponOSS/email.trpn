@@ -717,39 +717,88 @@ fn server_target_locked(store: &Store, message_id: i64) -> Option<(Account, Stri
     Some((account, mailbox, uid as u32))
 }
 
-/// The JMAP coordinates of a cached message, when its account speaks JMAP.
-fn jmap_target(state: &AppState, message_id: i64) -> Option<(Account, String)> {
-    let store = state.store.lock().ok()?;
-    jmap_target_locked(&store, message_id)
+/// Where the Proton helper and its session file are, derived from the database's own directory.
+fn proton_paths_for(state: &AppState) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let program = trpn_transport::proton_sidecar::locate().ok_or_else(|| {
+        format!(
+            "the Proton helper ({}) is not installed next to the app; set {} to its path",
+            trpn_transport::proton_sidecar::SIDECAR_NAME,
+            trpn_transport::proton_sidecar::SIDECAR_ENV
+        )
+    })?;
+    let session = {
+        let store = state.store.lock().map_err(err)?;
+        let database = store
+            .path()
+            .ok_or_else(|| "the database is not on disk".to_string())?;
+        std::path::PathBuf::from(database).with_file_name("proton.json")
+    };
+    Ok((program, session))
 }
 
-fn jmap_target_locked(store: &Store, message_id: i64) -> Option<(Account, String)> {
+/// The server id of a cached message, for accounts that address mail by id rather than UID.
+fn server_id_target(state: &AppState, message_id: i64) -> Option<(Account, String)> {
+    let store = state.store.lock().ok()?;
+    server_id_target_locked(&store, message_id)
+}
+
+fn server_id_target_locked(store: &Store, message_id: i64) -> Option<(Account, String)> {
     let summary = store.message_summary(message_id).ok()??;
     let account = store.account(summary.account_id).ok()??;
-    if account.kind != trpn_core::AccountKind::Jmap {
+    if !matches!(
+        account.kind,
+        trpn_core::AccountKind::Jmap | trpn_core::AccountKind::ProtonApi
+    ) {
         return None;
     }
-    let email_id = store.message_server_id(message_id).ok()??;
-    Some((account, email_id))
+    let server_id = store.message_server_id(message_id).ok()??;
+    Some((account, server_id))
 }
 
 /// Best-effort push of a flag change to the server that owns the message.
 fn push_flags(state: &AppState, message_id: i64, seen: bool, flagged: bool) {
-    if let Some((account, email_id)) = jmap_target(state, message_id) {
+    if let Some((account, server_id)) = server_id_target(state, message_id) {
+        let proton = if account.kind == trpn_core::AccountKind::ProtonApi {
+            match proton_paths_for(state) {
+                Ok((program, session)) => Some((program, session)),
+                Err(_) => return,
+            }
+        } else {
+            None
+        };
         let state = AppState {
             store: Arc::clone(&state.store),
         };
-        std::thread::spawn(move || {
-            let Ok(Some(secret)) = account_secret(&state, &account) else {
-                return;
-            };
-            let _ = trpn_transport::jmap_set_flags(
-                &account,
-                secret.credential(),
-                &email_id,
-                Some(seen),
-                Some(flagged),
-            );
+        std::thread::spawn(move || match proton {
+            Some((program, session)) => {
+                let Ok(password) = stored_password(account.id) else {
+                    return;
+                };
+                let connection = trpn_transport::ProtonConnection {
+                    program: &program,
+                    state: &session,
+                    password: password.as_deref(),
+                };
+                let _ = trpn_transport::proton_set_flags(
+                    &connection,
+                    &account,
+                    &server_id,
+                    Some(seen),
+                    Some(flagged),
+                );
+            }
+            None => {
+                let Ok(Some(secret)) = account_secret(&state, &account) else {
+                    return;
+                };
+                let _ = trpn_transport::jmap_set_flags(
+                    &account,
+                    secret.credential(),
+                    &server_id,
+                    Some(seen),
+                    Some(flagged),
+                );
+            }
         });
         return;
     }
@@ -770,15 +819,36 @@ fn push_flags(state: &AppState, message_id: i64, seen: bool, flagged: bool) {
 
 /// Best-effort push of a deletion to the server that owns the message.
 fn push_delete(state: &AppState, message_id: i64) {
-    if let Some((account, email_id)) = jmap_target(state, message_id) {
+    if let Some((account, server_id)) = server_id_target(state, message_id) {
+        let proton = if account.kind == trpn_core::AccountKind::ProtonApi {
+            match proton_paths_for(state) {
+                Ok((program, session)) => Some((program, session)),
+                Err(_) => return,
+            }
+        } else {
+            None
+        };
         let state = AppState {
             store: Arc::clone(&state.store),
         };
-        std::thread::spawn(move || {
-            let Ok(Some(secret)) = account_secret(&state, &account) else {
-                return;
-            };
-            let _ = trpn_transport::jmap_delete(&account, secret.credential(), &email_id);
+        std::thread::spawn(move || match proton {
+            Some((program, session)) => {
+                let Ok(password) = stored_password(account.id) else {
+                    return;
+                };
+                let connection = trpn_transport::ProtonConnection {
+                    program: &program,
+                    state: &session,
+                    password: password.as_deref(),
+                };
+                let _ = trpn_transport::proton_delete(&connection, &account, &server_id);
+            }
+            None => {
+                let Ok(Some(secret)) = account_secret(&state, &account) else {
+                    return;
+                };
+                let _ = trpn_transport::jmap_delete(&account, secret.credential(), &server_id);
+            }
         });
         return;
     }
@@ -793,6 +863,27 @@ fn push_delete(state: &AppState, message_id: i64) {
             return;
         };
         let _ = trpn_transport::delete_message(&account, secret.credential(), &mailbox, uid);
+    });
+}
+
+/// Best-effort push of a Proton move: relabel into the target mailbox and leave the source.
+fn push_proton_move(state: &AppState, account: Account, server_id: String, from: String, to: String) {
+    let Ok((program, session)) = proton_paths_for(state) else {
+        return;
+    };
+    let state = AppState {
+        store: Arc::clone(&state.store),
+    };
+    std::thread::spawn(move || {
+        let Ok(password) = stored_password(account.id) else {
+            return;
+        };
+        let connection = trpn_transport::ProtonConnection {
+            program: &program,
+            state: &session,
+            password: password.as_deref(),
+        };
+        let _ = trpn_transport::proton_move(&connection, &account, &server_id, &from, &to);
     });
 }
 
@@ -863,7 +954,12 @@ fn deliver_message(
         trpn_core::AccountKind::ProtonApi => {
             let (program, session) = proton_paths(app)?;
             let password = stored_password(account.id)?;
-            trpn_transport::proton_send(account, password.as_deref(), &program, &session, message)
+            let connection = trpn_transport::ProtonConnection {
+                program: &program,
+                state: &session,
+                password: password.as_deref(),
+            };
+            trpn_transport::proton_send(account, &connection, message)
         }
         _ => trpn_transport::send_message(account, credential, &built),
     };
@@ -956,7 +1052,7 @@ fn delete_message(id: i64, state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 fn move_message(id: i64, role: String, state: State<'_, AppState>) -> Result<(), String> {
     let role = FolderRole::from_db(&role);
-    let (origin, target_mailbox, jmap) = {
+    let (origin, target_mailbox, by_id, source_name) = {
         let store = state.store.lock().map_err(err)?;
         let summary = store
             .message_summary(id)
@@ -972,14 +1068,25 @@ fn move_message(id: i64, role: String, state: State<'_, AppState>) -> Result<(),
                 .map_err(err)?,
         };
         let target_mailbox = store.folder_imap_name(folder.id).map_err(err)?;
+        let source_name = store.folder_imap_name(summary.folder_id).map_err(err)?;
         // Resolve the server location before the local row moves out from under us.
         let origin = server_target_locked(&store, id);
-        let jmap = jmap_target_locked(&store, id);
+        let by_id = server_id_target_locked(&store, id);
         store.move_message(id, &role).map_err(err)?;
-        (origin, target_mailbox, jmap)
+        (origin, target_mailbox, by_id, source_name)
     };
-    if let Some((account, email_id)) = jmap {
-        push_jmap_move(&state, account, email_id, role);
+    if let Some((account, server_id)) = by_id {
+        if account.kind == trpn_core::AccountKind::ProtonApi {
+            push_proton_move(
+                &state,
+                account,
+                server_id,
+                source_name.unwrap_or_default(),
+                target_mailbox.unwrap_or_default(),
+            );
+        } else {
+            push_jmap_move(&state, account, server_id, role);
+        }
         return Ok(());
     }
     if let (Some(origin), Some(target_mailbox)) = (origin, target_mailbox) {
@@ -2173,15 +2280,14 @@ fn sync_now(
             trpn_transport::sync_jmap_account(&store, account, secret.credential())
         }
         trpn_core::AccountKind::ProtonApi => {
-            let (program, session) = proton_paths(app)?;
+            let (program, session) = proton_paths_for(state)?;
             let password = stored_password(account.id)?;
-            trpn_transport::sync_proton_account(
-                &store,
-                account,
-                password.as_deref(),
-                &program,
-                &session,
-            )
+            let connection = trpn_transport::ProtonConnection {
+                program: &program,
+                state: &session,
+                password: password.as_deref(),
+            };
+            trpn_transport::sync_proton_account(&store, account, &connection)
         }
         _ => trpn_transport::sync_account(&store, account, secret.credential()),
     };

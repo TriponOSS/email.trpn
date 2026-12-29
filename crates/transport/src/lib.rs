@@ -561,16 +561,22 @@ pub fn check_jmap_login(account: &Account, credential: Credential<'_>) -> Result
 /// Newest messages one Proton sync pass caches per mailbox.
 const PROTON_BATCH: usize = 50;
 
+/// How to reach a Proton account: the helper, its session file, and the password when one is known.
+#[derive(Debug, Clone, Copy)]
+pub struct ProtonConnection<'a> {
+    pub program: &'a Path,
+    pub state: &'a Path,
+    pub password: Option<&'a str>,
+}
+
 /// Open the Proton sidecar, signing in with the password when one is given and resuming the stored
 /// session otherwise.
 fn proton_session(
-    program: &Path,
-    state: &Path,
+    connection: &ProtonConnection<'_>,
     account: &Account,
-    password: Option<&str>,
 ) -> Result<proton_sidecar::Sidecar, MailError> {
-    let mut sidecar = proton_sidecar::Sidecar::start(program, state)?;
-    match password {
+    let mut sidecar = proton_sidecar::Sidecar::start(connection.program, connection.state)?;
+    match connection.password {
         Some(password) => sidecar.login(&account.email, password)?,
         None => sidecar.resume()?,
     }
@@ -593,11 +599,9 @@ pub fn check_proton_login(
 pub fn sync_proton_account(
     store: &Store,
     account: &Account,
-    password: Option<&str>,
-    program: &Path,
-    state: &Path,
+    connection: &ProtonConnection<'_>,
 ) -> Result<SyncReport, MailError> {
-    let mut sidecar = proton_session(program, state, account, password)?;
+    let mut sidecar = proton_session(connection, account)?;
     let mut report = SyncReport::default();
 
     for mailbox in sidecar.mailboxes()? {
@@ -661,13 +665,45 @@ pub fn sync_proton_account(
 /// Send one message through a Proton account, encrypting through the sidecar.
 pub fn proton_send(
     account: &Account,
-    password: Option<&str>,
-    program: &Path,
-    state: &Path,
+    connection: &ProtonConnection<'_>,
     message: &OutgoingMessage<'_>,
 ) -> Result<(), MailError> {
-    let mut sidecar = proton_session(program, state, account, password)?;
+    let mut sidecar = proton_session(connection, account)?;
     sidecar.send(message.to, message.cc, message.subject, message.body)
+}
+
+/// Push read and star flags for one Proton message.
+pub fn proton_set_flags(
+    connection: &ProtonConnection<'_>,
+    account: &Account,
+    message_id: &str,
+    read: Option<bool>,
+    starred: Option<bool>,
+) -> Result<(), MailError> {
+    let mut sidecar = proton_session(connection, account)?;
+    sidecar.flags(message_id, read, starred)
+}
+
+/// Move one Proton message between mailboxes, named as the sidebar shows them.
+pub fn proton_move(
+    connection: &ProtonConnection<'_>,
+    account: &Account,
+    message_id: &str,
+    from: &str,
+    to: &str,
+) -> Result<(), MailError> {
+    let mut sidecar = proton_session(connection, account)?;
+    sidecar.move_message(message_id, from, to)
+}
+
+/// Remove one Proton message.
+pub fn proton_delete(
+    connection: &ProtonConnection<'_>,
+    account: &Account,
+    message_id: &str,
+) -> Result<(), MailError> {
+    let mut sidecar = proton_session(connection, account)?;
+    sidecar.delete(message_id)
 }
 
 /// Create a mailbox on the server: IMAP `CREATE`, or a JMAP `Mailbox/set`.

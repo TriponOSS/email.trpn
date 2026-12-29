@@ -201,6 +201,47 @@ impl Sidecar {
             .map_err(|error| MailError::Config(format!("unexpected message body: {error}")))
     }
 
+    /// Mark a message read or unread, starred or unstarred.
+    pub fn flags(
+        &mut self,
+        message_id: &str,
+        read: Option<bool>,
+        starred: Option<bool>,
+    ) -> Result<(), MailError> {
+        self.call(json!({
+            "command": "flags",
+            "messageId": message_id,
+            "read": read,
+            "starred": starred,
+        }))?;
+        Ok(())
+    }
+
+    /// Move a message between two mailboxes, named as they appear in the sidebar.
+    pub fn move_message(
+        &mut self,
+        message_id: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<(), MailError> {
+        self.call(json!({
+            "command": "move",
+            "messageId": message_id,
+            "moveFrom": from,
+            "moveTo": to,
+        }))?;
+        Ok(())
+    }
+
+    /// Remove a message.
+    pub fn delete(&mut self, message_id: &str) -> Result<(), MailError> {
+        self.call(json!({
+            "command": "delete",
+            "messageId": message_id,
+        }))?;
+        Ok(())
+    }
+
     pub fn send(
         &mut self,
         to: &[String],
