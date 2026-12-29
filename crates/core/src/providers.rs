@@ -237,7 +237,7 @@ mod tests {
     fn catalog_covers_required_providers_and_ids_are_unique() {
         let presets = provider_presets();
         let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
-        for required in ["google", "microsoft", "proton", "proton-bridge", "custom"] {
+        for required in ["google", "microsoft", "proton", "proton-bridge", "jmap", "custom"] {
             assert!(ids.contains(&required), "missing provider {required}");
         }
         let mut sorted = ids.clone();
@@ -249,7 +249,8 @@ mod tests {
     #[test]
     fn standard_providers_have_imap_and_smtp_hosts() {
         for preset in provider_presets() {
-            let is_standard = !matches!(preset.kind, AccountKind::ProtonApi);
+            // Proton's API and JMAP reach mail without IMAP or SMTP.
+            let is_standard = !matches!(preset.kind, AccountKind::ProtonApi | AccountKind::Jmap);
             if is_standard && preset.id != "custom" {
                 assert!(
                     preset.imap_host.is_some() && preset.imap_port.is_some(),
