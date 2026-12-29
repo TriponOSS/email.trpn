@@ -56,7 +56,13 @@ fn connect(server: &Server, password: &str) -> imap::Session<TcpStream> {
 /// The account row every test syncs into.
 fn account(store: &Store, server: &Server) -> trpn_core::Account {
     store
-        .add_account(&server.user, "Backend test", "custom", &AccountKind::Imap, None)
+        .add_account(
+            &server.user,
+            "Backend test",
+            "custom",
+            &AccountKind::Imap,
+            None,
+        )
         .expect("the account is created")
 }
 
@@ -69,7 +75,8 @@ fn folder(store: &Store, account_id: i64, role: FolderRole) -> trpn_core::Folder
         .unwrap_or_else(|| panic!("no {role:?} folder was synced"))
 }
 
-const APPENDED: &[u8] = b"From: sender@localhost\r\nTo: trpn@localhost\r\nSubject: backend check\r\n\
+const APPENDED: &[u8] =
+    b"From: sender@localhost\r\nTo: trpn@localhost\r\nSubject: backend check\r\n\
 Date: Mon, 28 Dec 2026 09:30:00 +0000\r\n\r\nhello from the backend test\r\n";
 
 #[test]
