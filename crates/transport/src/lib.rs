@@ -264,6 +264,9 @@ fn imap_err<E: std::fmt::Display>(err: E) -> MailError {
 
 type Session = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
 
+/// A session over any stream: TLS in the app, a plain socket in the backend tests.
+type AnySession<'a, T> = &'a mut imap::Session<T>;
+
 /// Open a TLS IMAP session for an account, logging in with the credential given.
 fn open_session(account: &Account, credential: Credential<'_>) -> Result<Session, MailError> {
     let host = account
@@ -297,6 +300,17 @@ pub fn sync_account(
     credential: Credential<'_>,
 ) -> Result<SyncReport, MailError> {
     let mut session = open_session(account, credential)?;
+    let report = sync_session(&mut session, store, account)?;
+    session.logout().map_err(imap_err)?;
+    Ok(report)
+}
+
+/// One sync pass over a session that is already logged in.
+pub fn sync_session<T: std::io::Read + std::io::Write>(
+    session: AnySession<'_, T>,
+    store: &Store,
+    account: &Account,
+) -> Result<SyncReport, MailError> {
     let mut report = SyncReport::default();
 
     let mailboxes = session.list(None, Some("*")).map_err(imap_err)?;
@@ -404,11 +418,10 @@ pub fn sync_account(
             }
         }
 
-        refresh_flags(&mut session, store, folder.id)?;
+        refresh_flags(session, store, folder.id)?;
         store.set_folder_state(folder.id, uidvalidity, uidnext)?;
     }
 
-    session.logout().map_err(imap_err)?;
     Ok(report)
 }
 
@@ -1072,7 +1085,11 @@ pub fn delete_dav_contact(
 }
 
 /// Read flags for the newest cached messages so reads and stars made elsewhere show up here.
-fn refresh_flags(session: &mut Session, store: &Store, folder_id: i64) -> Result<(), MailError> {
+fn refresh_flags<T: std::io::Read + std::io::Write>(
+    session: AnySession<'_, T>,
+    store: &Store,
+    folder_id: i64,
+) -> Result<(), MailError> {
     let recent = store.recent_uid_flags(folder_id, FLAG_REFRESH)?;
     if recent.is_empty() {
         return Ok(());
@@ -1113,9 +1130,20 @@ pub fn move_message(
     target_mailbox: &str,
 ) -> Result<(), MailError> {
     let mut session = open_session(account, credential)?;
+    move_on(&mut session, mailbox, uid, target_mailbox)?;
+    session.logout().map_err(imap_err)?;
+    Ok(())
+}
+
+/// Move one message of an open session into another mailbox.
+pub fn move_on<T: std::io::Read + std::io::Write>(
+    session: AnySession<'_, T>,
+    mailbox: &str,
+    uid: u32,
+    target_mailbox: &str,
+) -> Result<(), MailError> {
     session.select(mailbox).map_err(imap_err)?;
     if session.uid_mv(uid_set(uid), target_mailbox).is_ok() {
-        session.logout().map_err(imap_err)?;
         return Ok(());
     }
     session
@@ -1125,7 +1153,6 @@ pub fn move_message(
         .uid_store(uid_set(uid), "+FLAGS (\\Deleted)")
         .map_err(imap_err)?;
     session.uid_expunge(uid_set(uid)).map_err(imap_err)?;
-    session.logout().map_err(imap_err)?;
     Ok(())
 }
 
@@ -1137,6 +1164,17 @@ pub fn delete_message(
     uid: u32,
 ) -> Result<(), MailError> {
     let mut session = open_session(account, credential)?;
+    delete_on(&mut session, mailbox, uid)?;
+    session.logout().map_err(imap_err)?;
+    Ok(())
+}
+
+/// Permanently remove one message of an open session.
+pub fn delete_on<T: std::io::Read + std::io::Write>(
+    session: AnySession<'_, T>,
+    mailbox: &str,
+    uid: u32,
+) -> Result<(), MailError> {
     session.select(mailbox).map_err(imap_err)?;
     session
         .uid_store(uid_set(uid), "+FLAGS (\\Deleted)")
@@ -1145,7 +1183,6 @@ pub fn delete_message(
     if session.uid_expunge(uid_set(uid)).is_err() {
         session.expunge().map_err(imap_err)?;
     }
-    session.logout().map_err(imap_err)?;
     Ok(())
 }
 
@@ -1158,9 +1195,20 @@ pub fn append_message(
     mailbox: &str,
     raw: &[u8],
 ) -> Result<(), MailError> {
+    let mut session = open_session(account, credential)?;
+    append_on(&mut session, mailbox, raw)?;
+    session.logout().map_err(imap_err)?;
+    Ok(())
+}
+
+/// Append a raw message to a mailbox of an open session, creating the mailbox when it is missing.
+pub fn append_on<T: std::io::Read + std::io::Write>(
+    session: AnySession<'_, T>,
+    mailbox: &str,
+    raw: &[u8],
+) -> Result<(), MailError> {
     use imap::types::Flag;
 
-    let mut session = open_session(account, credential)?;
     let flags = [Flag::Seen];
     if session.append_with_flags(mailbox, raw, &flags).is_err() {
         session.create(mailbox).map_err(imap_err)?;
@@ -1168,7 +1216,6 @@ pub fn append_message(
             .append_with_flags(mailbox, raw, &flags)
             .map_err(imap_err)?;
     }
-    session.logout().map_err(imap_err)?;
     Ok(())
 }
 
@@ -1180,6 +1227,17 @@ pub fn fetch_raw(
     uid: u32,
 ) -> Result<Vec<u8>, MailError> {
     let mut session = open_session(account, credential)?;
+    let body = fetch_raw_on(&mut session, mailbox, uid)?;
+    session.logout().map_err(imap_err)?;
+    Ok(body)
+}
+
+/// Download the complete RFC822 message behind one UID from an open session.
+pub fn fetch_raw_on<T: std::io::Read + std::io::Write>(
+    session: AnySession<'_, T>,
+    mailbox: &str,
+    uid: u32,
+) -> Result<Vec<u8>, MailError> {
     session.select(mailbox).map_err(imap_err)?;
     let fetches = session
         .uid_fetch(uid_set(uid), "(UID RFC822)")
@@ -1187,7 +1245,6 @@ pub fn fetch_raw(
     let body = fetches
         .iter()
         .find_map(|fetch| fetch.body().map(<[u8]>::to_vec));
-    session.logout().map_err(imap_err)?;
     body.ok_or_else(|| {
         MailError::Config(format!(
             "message {uid} is no longer available on the server"
@@ -1325,10 +1382,17 @@ pub fn check_login(
     let tls = native_tls::TlsConnector::builder().build()?;
     let client = imap::connect((host, port), host, &tls).map_err(imap_err)?;
     let mut session = login_session(client, username, credential)?;
-    let mailboxes = session.list(None, Some("*")).map_err(imap_err)?;
-    let count = mailboxes.len();
+    let count = check_session(&mut session)?;
     session.logout().map_err(imap_err)?;
     Ok(count)
+}
+
+/// Mailbox count for a session that is already logged in.
+pub fn check_session<T: std::io::Read + std::io::Write>(
+    session: AnySession<'_, T>,
+) -> Result<usize, MailError> {
+    let mailboxes = session.list(None, Some("*")).map_err(imap_err)?;
+    Ok(mailboxes.len())
 }
 
 /// Push local flag changes for one message back to the server (best effort).
@@ -1341,6 +1405,19 @@ pub fn set_flags(
     flagged: bool,
 ) -> Result<(), MailError> {
     let mut session = open_session(account, credential)?;
+    set_flags_on(&mut session, mailbox, uid, seen, flagged)?;
+    session.logout().map_err(imap_err)?;
+    Ok(())
+}
+
+/// Store read and starred flags on one message of an open session.
+pub fn set_flags_on<T: std::io::Read + std::io::Write>(
+    session: AnySession<'_, T>,
+    mailbox: &str,
+    uid: u32,
+    seen: bool,
+    flagged: bool,
+) -> Result<(), MailError> {
     session.select(mailbox).map_err(imap_err)?;
 
     let uid_set = uid.to_string();
@@ -1359,7 +1436,6 @@ pub fn set_flags(
         .uid_store(&uid_set, flagged_query)
         .map_err(imap_err)?;
 
-    session.logout().map_err(imap_err)?;
     Ok(())
 }
 
@@ -1465,9 +1541,17 @@ pub fn send_message(
     credential: Credential<'_>,
     message: &lettre::Message,
 ) -> Result<(), MailError> {
+    send_via(&smtp_transport(account, credential)?, message)
+}
+
+/// Hand a message to an SMTP transport that is already built.
+pub fn send_via(
+    transport: &lettre::transport::smtp::SmtpTransport,
+    message: &lettre::Message,
+) -> Result<(), MailError> {
     use lettre::Transport;
 
-    smtp_transport(account, credential)?
+    transport
         .send(message)
         .map_err(|err| MailError::Config(err.to_string()))?;
     Ok(())

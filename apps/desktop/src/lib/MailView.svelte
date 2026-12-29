@@ -518,6 +518,27 @@
     await moveSelected('trash');
   }
 
+  const accountOptions = $derived([
+    { value: 'all', label: 'All accounts' },
+    ...accounts.map((account) => ({
+      value: String(account.id),
+      label: account.displayName || account.email
+    }))
+  ]);
+
+  /// Narrow the stream to one account, or widen it to every account.
+  function selectAccount(value: string) {
+    tagFilter = null;
+    activeFolderId = null;
+    if (value === 'all') {
+      scope = 'all';
+      return;
+    }
+    const accountId = Number(value);
+    scope = accountId;
+    onaccountchange(accountId);
+  }
+
   const inboxOptions = $derived([
     {
       value: 'all',
@@ -1401,8 +1422,18 @@
           {syncStatus}
         </span>
       {/if}
+      {#if accounts.length > 0}
+        <Select
+          class="ml-auto w-36 shrink"
+          ariaLabel="Account"
+          value={scope === 'all' ? 'all' : String(scope)}
+          options={accountOptions}
+          onchange={selectAccount}
+          align="end"
+        />
+      {/if}
       <Select
-        class="ml-auto w-44 shrink"
+        class={cn('w-44 shrink', accounts.length === 0 && 'ml-auto')}
         ariaLabel="Inbox"
         value={activeFolderId === null ? 'all' : String(activeFolderId)}
         options={inboxOptions}

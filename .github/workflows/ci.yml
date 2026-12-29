@@ -53,6 +53,17 @@ jobs:
   rust:
     name: Rust (fmt + clippy + test)
     runs-on: ubuntu-22.04
+    # A real IMAP/SMTP server, so the backend tests talk to something that speaks the protocol.
+    services:
+      greenmail:
+        image: greenmail/standalone:2.1.0
+        env:
+          GREENMAIL_OPTS: >-
+            -Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0
+            -Dgreenmail.users=trpn:secret@localhost -Dgreenmail.verbose
+        ports:
+          - 3143:3143
+          - 3025:3025
     steps:
       - uses: actions/checkout@v4
       - name: Install system dependencies
@@ -120,6 +131,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
+        env:
+          TRPN_TEST_IMAP: 127.0.0.1:3143
+          TRPN_TEST_SMTP: 127.0.0.1:3025
+          TRPN_TEST_USER: trpn@localhost
+          TRPN_TEST_PASSWORD: secret
         run: cargo test -p trpn-core -p trpn-store -p trpn-transport
 
   package:
