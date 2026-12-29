@@ -53,6 +53,34 @@ fn connect(server: &Server, password: &str) -> imap::Session<TcpStream> {
     panic!("no login was accepted ({last})");
 }
 
+/// Print what the server itself reports, so a sync that fetches nothing says why.
+fn probe(session: &mut imap::Session<TcpStream>, mailbox: &str) {
+    let selected = session.select(mailbox);
+    eprintln!(
+        "probe {mailbox}: select={:?}",
+        selected.map(|mailbox| (mailbox.exists, mailbox.uid_validity, mailbox.uid_next))
+    );
+    match session.search("ALL") {
+        Ok(found) => eprintln!("probe {mailbox}: SEARCH ALL={found:?}"),
+        Err(error) => eprintln!("probe {mailbox}: SEARCH ALL failed: {error}"),
+    }
+    match session.uid_search("1:*") {
+        Ok(found) => eprintln!("probe {mailbox}: UID SEARCH 1:*={found:?}"),
+        Err(error) => eprintln!("probe {mailbox}: UID SEARCH 1:* failed: {error}"),
+    }
+    match session.uid_fetch("1:*", "(UID FLAGS RFC822)") {
+        Ok(fetches) => eprintln!(
+            "probe {mailbox}: UID FETCH 1:* returned {} messages: {:?}",
+            fetches.len(),
+            fetches
+                .iter()
+                .map(|fetch| (fetch.uid, fetch.flags().len(), fetch.body().map(<[u8]>::len)))
+                .collect::<Vec<_>>()
+        ),
+        Err(error) => eprintln!("probe {mailbox}: UID FETCH 1:* failed: {error}"),
+    }
+}
+
 /// The account row every test syncs into.
 fn account(store: &Store, server: &Server) -> trpn_core::Account {
     store
@@ -101,6 +129,20 @@ fn syncs_appends_and_writes_flags_back() {
     // A message the server holds must come back through sync, parsed into the store.
     append_on(&mut session, "INBOX", APPENDED).expect("the message appends");
     let second = sync_session(&mut session, &store, &account).expect("the second sync succeeds");
+    if second.fetched == 0 {
+        eprintln!("first sync: {first:?}; second sync: {second:?}");
+        for folder in store.folders(account.id).expect("folders read") {
+            eprintln!(
+                "store folder {} ({:?}): {:?}",
+                folder.name,
+                folder.role,
+                store
+                    .messages(folder.id, "date")
+                    .map(|messages| messages.len())
+            );
+        }
+        probe(&mut session, "INBOX");
+    }
     assert!(second.fetched >= 1, "the appended message was not fetched");
 
     let messages = store.messages(inbox.id, "date").expect("messages read");
@@ -195,6 +237,19 @@ fn sends_through_smtp_and_sees_it_in_the_inbox() {
     sync_session(&mut session, &store, &account).expect("the sync succeeds");
     let inbox = folder(&store, account.id, FolderRole::Inbox);
     let messages = store.messages(inbox.id, "date").expect("messages read");
+    if !messages
+        .iter()
+        .any(|message| message.subject == "smtp backend check")
+    {
+        eprintln!(
+            "stored subjects: {:?}",
+            messages
+                .iter()
+                .map(|message| message.subject.clone())
+                .collect::<Vec<_>>()
+        );
+        probe(&mut session, "INBOX");
+    }
     assert!(
         messages
             .iter()
