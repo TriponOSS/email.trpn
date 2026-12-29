@@ -29,8 +29,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ProtonMail/gluon/rfc822"
 	proton "github.com/ProtonMail/go-proton-api"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
+	"github.com/emersion/go-message/mail"
 )
 
 type request struct {
@@ -144,6 +146,8 @@ func (s *sidecar) handle(req request) (any, error) {
 		return s.messages(ctx, req.Mailbox, req.Limit)
 	case "read":
 		return s.read(ctx, req.MessageID)
+	case "send":
+		return s.send(ctx, req)
 	default:
 		return nil, fmt.Errorf("unknown command %q", req.Command)
 	}
@@ -414,6 +418,87 @@ func (s *sidecar) read(ctx context.Context, messageID string) (any, error) {
 		"body":        string(body),
 		"attachments": attachments,
 	}, nil
+}
+
+// send creates a draft from the composed fields, packages it for every recipient, and submits it.
+//
+// Proton encrypts to internal addresses with their published key; a recipient without a key gets
+// the message in the clear, which is what Proton's own clients do for external addresses.
+func (s *sidecar) send(ctx context.Context, req request) (any, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	if len(req.To) == 0 {
+		return nil, errors.New("send needs at least one recipient")
+	}
+	if s.address == "" {
+		return nil, errors.New("this account has no sending address")
+	}
+
+	to := make([]*mail.Address, 0, len(req.To))
+	for _, address := range req.To {
+		to = append(to, &mail.Address{Address: strings.TrimSpace(address)})
+	}
+	cc := make([]*mail.Address, 0, len(req.CC))
+	for _, address := range req.CC {
+		cc = append(cc, &mail.Address{Address: strings.TrimSpace(address)})
+	}
+
+	draft, err := s.client.CreateDraft(ctx, s.addressKR, proton.CreateDraftReq{
+		Message: proton.DraftTemplate{
+			Subject:  req.Subject,
+			Sender:   &mail.Address{Address: s.address},
+			ToList:   to,
+			CCList:   cc,
+			Body:     req.Body,
+			MIMEType: rfc822.TextPlain,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("creating the draft: %w", err)
+	}
+
+	recipients := append(append([]string{}, req.To...), req.CC...)
+	prefs := make(map[string]proton.SendPreferences, len(recipients))
+	for _, address := range recipients {
+		address = strings.TrimSpace(address)
+		keys, recipient, err := s.client.GetPublicKeys(ctx, address)
+		if err != nil {
+			return nil, fmt.Errorf("looking up the keys for %s: %w", address, err)
+		}
+		pref := proton.SendPreferences{
+			Encrypt:          recipient == proton.RecipientTypeInternal,
+			SignatureType:    proton.DetachedSignature,
+			EncryptionScheme: proton.PGPMIMEScheme,
+			MIMEType:         rfc822.TextPlain,
+		}
+		if pref.Encrypt {
+			ring, err := keys.GetKeyRing()
+			if err != nil {
+				return nil, fmt.Errorf("reading the keys for %s: %w", address, err)
+			}
+			pref.PubKey = ring
+		} else {
+			pref.EncryptionScheme = proton.ClearScheme
+		}
+		prefs[address] = pref
+	}
+
+	outgoing := proton.SendDraftReq{}
+	if err := outgoing.AddTextPackage(
+		s.addressKR,
+		req.Body,
+		rfc822.TextPlain,
+		prefs,
+		map[string]*crypto.SessionKey{},
+	); err != nil {
+		return nil, fmt.Errorf("packaging the message: %w", err)
+	}
+	sent, err := s.client.SendDraft(ctx, draft.ID, outgoing)
+	if err != nil {
+		return nil, fmt.Errorf("sending: %w", err)
+	}
+	return map[string]any{"id": sent.ID}, nil
 }
 
 func (s *sidecar) save() error {
