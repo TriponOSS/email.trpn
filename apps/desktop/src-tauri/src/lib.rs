@@ -1105,7 +1105,7 @@ fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
                                 error: Some(error),
                             },
                         );
-                        return Ok(());
+                        return;
                     }
                 };
                 trpn_transport::check_proton_login(
