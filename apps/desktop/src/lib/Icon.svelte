@@ -70,4 +70,6 @@
   const Comp = $derived(icons[name as keyof typeof icons] ?? Mail);
 </script>
 
-<Comp {size} strokeWidth={1.75} fill={filled ? 'currentColor' : 'none'} class="shrink-0" />
+<span class="inline-flex shrink-0" aria-hidden="true">
+  <Comp {size} strokeWidth={1.75} fill={filled ? 'currentColor' : 'none'} class="shrink-0" />
+</span>

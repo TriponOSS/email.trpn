@@ -37,6 +37,7 @@
         )}
         onclick={() => onviewchange(item.id)}
         title="{item.label} ({item.key})"
+        aria-label={`${item.label} (${item.key})`}
         aria-current={view === item.id ? 'page' : undefined}
       >
         <Icon name={item.icon} size={15} />

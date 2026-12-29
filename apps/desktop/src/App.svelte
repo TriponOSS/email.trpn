@@ -105,6 +105,12 @@
 </script>
 
 <div class="flex h-dvh overflow-hidden bg-background p-3 text-foreground">
+  <a
+    href="#main"
+    class="sr-only rounded-md bg-card px-3 py-2 text-sm text-foreground focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-50 focus:ring-2 focus:ring-ring/60"
+  >
+    Skip to content
+  </a>
   <Sidebar />
 
   <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
@@ -117,7 +123,11 @@
       ontheme={() => applyTheme(theme === 'dark' ? 'light' : 'dark')}
     />
 
-    <main class="relative min-h-0 flex-1 overflow-hidden rounded-lg bg-secondary/30 p-2.5">
+    <main
+      id="main"
+      tabindex="-1"
+      class="relative min-h-0 flex-1 overflow-hidden rounded-lg bg-secondary/30 p-2.5 outline-none"
+    >
       {#key view}
         <div
           class="h-full"

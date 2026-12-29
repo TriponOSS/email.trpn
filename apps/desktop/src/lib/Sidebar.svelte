@@ -15,6 +15,7 @@
       : 'pointer-events-none w-0 py-1 pr-0 opacity-0'
   )}
   aria-hidden={section ? undefined : 'true'}
+  aria-label="Folders and accounts"
 >
   <div class="flex h-10 shrink-0 items-center px-3">
     <span class="font-display text-[19px] leading-none font-semibold tracking-tight max-[900px]:hidden">
