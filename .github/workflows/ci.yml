@@ -31,6 +31,25 @@ jobs:
       - name: Build
         run: bun run build
 
+  sidecar:
+    name: Proton sidecar (Go)
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: sidecars/proton
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: sidecars/proton/go.sum
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Offline crypto self-test
+        run: echo '{"id":1,"command":"selftest"}' | go run .
+
   rust:
     name: Rust (fmt + clippy + test)
     runs-on: ubuntu-22.04
