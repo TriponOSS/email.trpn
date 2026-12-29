@@ -341,24 +341,40 @@ pub fn sync_session<T: std::io::Read + std::io::Write>(
         } else {
             1
         };
-        let searched = match session.uid_search(format!("{since}:*")) {
-            Ok(uids) => uids,
-            Err(_) => {
-                store.set_folder_state(folder.id, uidvalidity, uidnext)?;
-                continue;
-            }
-        };
-
         let mut wanted: Vec<u32> = Vec::new();
-        for uid in searched {
-            if store.message_uid(folder.id, i64::from(uid))?.is_some() {
-                report.skipped += 1;
-            } else {
-                wanted.push(uid);
+        match session.uid_search(format!("{since}:*")) {
+            Ok(searched) => {
+                for uid in searched {
+                    if store.message_uid(folder.id, i64::from(uid))?.is_some() {
+                        report.skipped += 1;
+                    } else {
+                        wanted.push(uid);
+                    }
+                }
+            }
+            // Some servers reject UID SEARCH outright. Their mailbox still syncs: the uids come
+            // from a fetch of the folder's flags instead, and the cutoff is applied here.
+            Err(_) => {
+                let Ok(fetches) = session.uid_fetch("1:*", "(UID FLAGS)") else {
+                    store.set_folder_state(folder.id, uidvalidity, uidnext)?;
+                    continue;
+                };
+                for fetch in fetches.iter() {
+                    let Some(uid) = fetch.uid else { continue };
+                    if i64::from(uid) < since {
+                        continue;
+                    }
+                    if store.message_uid(folder.id, i64::from(uid))?.is_some() {
+                        report.skipped += 1;
+                    } else {
+                        wanted.push(uid);
+                    }
+                }
             }
         }
         // Newest first, capped so a first sync on a huge mailbox stays bounded.
         wanted.sort_unstable_by(|a, b| b.cmp(a));
+        wanted.dedup();
         wanted.truncate(SYNC_BATCH);
 
         if !wanted.is_empty() {
