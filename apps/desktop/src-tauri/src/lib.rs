@@ -2553,7 +2553,7 @@ fn push_folder_change(state: &AppState, app: &AppHandle, account: Account, chang
             let _ = app.emit(
                 SYNC_EVENT,
                 SyncEvent {
-                    account_id: Some(account.id),
+                    account_id: account.id,
                     report: None,
                     error: Some(error.to_string()),
                 },
