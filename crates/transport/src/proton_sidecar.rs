@@ -321,12 +321,46 @@ mod tests {
 
     #[test]
     fn a_failed_answer_becomes_an_error() {
-        let parsed: Value =
-            serde_json::from_str(r#"{"id":1,"ok":false,"error":"not signed in"}"#).unwrap();
+        let parsed: Value = serde_json::from_str(r#"{"id":1,"ok":false,"error":"not signed in"}"#).unwrap();
         assert_eq!(parsed.get("ok").and_then(Value::as_bool), Some(false));
-        assert_eq!(
-            parsed.get("error").and_then(Value::as_str),
-            Some("not signed in")
+        assert_eq!(parsed.get("error").and_then(Value::as_str), Some("not signed in"));
+    }
+
+    /// The helper when it has been built: from the environment, or where the CI Rust job puts it.
+    fn helper_path() -> Option<PathBuf> {
+        if let Some(path) = std::env::var_os(SIDECAR_ENV).filter(|value| !value.is_empty()) {
+            let path = PathBuf::from(path);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+        let built = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/src-tauri/binaries/proton-sidecar-x86_64-unknown-linux-gnu");
+        built.is_file().then_some(built)
+    }
+
+    /// Drives the real helper: the offline crypto round trip, an error without a session, and that
+    /// the stream stays in step after a failure. Skipped when the helper has not been built.
+    #[test]
+    fn the_helper_answers_in_order_and_reports_a_missing_session() {
+        let Some(program) = helper_path() else {
+            return;
+        };
+        let state = std::env::temp_dir().join(format!("trpn-proton-{}.json", std::process::id()));
+        let mut sidecar = Sidecar::start(&program, &state).expect("the helper starts");
+        sidecar
+            .selftest()
+            .expect("the offline crypto round trip succeeds");
+        let error = sidecar
+            .mailboxes()
+            .expect_err("without a session there are no mailboxes");
+        assert!(
+            error.to_string().contains("not signed in"),
+            "unexpected error: {error}"
         );
+        sidecar
+            .selftest()
+            .expect("the helper keeps answering after an error");
+        let _ = std::fs::remove_file(&state);
     }
 }
