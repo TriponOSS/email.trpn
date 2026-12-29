@@ -867,7 +867,13 @@ fn push_delete(state: &AppState, message_id: i64) {
 }
 
 /// Best-effort push of a Proton move: relabel into the target mailbox and leave the source.
-fn push_proton_move(state: &AppState, account: Account, server_id: String, from: String, to: String) {
+fn push_proton_move(
+    state: &AppState,
+    account: Account,
+    server_id: String,
+    from: String,
+    to: String,
+) {
     let Ok((program, session)) = proton_paths_for(state) else {
         return;
     };
