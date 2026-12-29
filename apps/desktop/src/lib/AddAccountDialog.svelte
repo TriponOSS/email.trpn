@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { backend, onCheckEvent, onOAuthEvent } from './backend';
+  import { backend, onCheckEvent, onOAuthEvent, onProtonEvent } from './backend';
   import type { Account, ProviderPreset } from './types';
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
@@ -120,12 +120,22 @@
   }
 
   let stopOAuth: (() => void) | null = null;
+  let stopProton: (() => void) | null = null;
   let disposed = false;
+  let protonWaiting = $state(false);
+  let protonMessage = $state<string | null>(null);
+  // Set when Proton answered with a CAPTCHA: once the window reports a finished sign-in, the form
+  // submits again by itself.
+  let retryAfterProton = $state(false);
 
   onMount(() => {
     void onOAuthEvent(handleOAuthEvent).then((off) => {
       if (disposed) off();
       else stopOAuth = off;
+    });
+    void onProtonEvent(handleProtonEvent).then((off) => {
+      if (disposed) off();
+      else stopProton = off;
     });
   });
 
@@ -133,7 +143,34 @@
     disposed = true;
     stopOAuth?.();
     stopOAuth = null;
+    stopProton?.();
+    stopProton = null;
   });
+
+  function handleProtonEvent(event: { ready: boolean }) {
+    if (!event.ready) return;
+    protonWaiting = false;
+    if (retryAfterProton && password && emailValid && !saving) {
+      retryAfterProton = false;
+      protonMessage = 'Signed in to Proton. Trying again…';
+      void submit();
+      return;
+    }
+    protonMessage = 'Signed in to Proton. Add the account now.';
+  }
+
+  async function openProtonWindow() {
+    protonMessage = null;
+    try {
+      await backend.openProtonSignin();
+      protonWaiting = true;
+      protonMessage =
+        'Finish the sign-in (and any CAPTCHA) in that window; this form carries on by itself.';
+    } catch (err) {
+      protonWaiting = false;
+      protonMessage = err instanceof Error ? err.message : String(err);
+    }
+  }
 
   async function signIn() {
     if (oauthWaiting || !selected || !emailValid) return;
@@ -222,6 +259,7 @@
       onclose();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
+      retryAfterProton = /captcha|human verification/i.test(error);
       saving = false;
     }
   }
@@ -394,6 +432,19 @@
               autocomplete="current-password"
             />
           </label>
+
+          {#if selected?.id === 'proton'}
+            <div class="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" onclick={() => void openProtonWindow()}>
+                <Icon name="shield" size={14} />
+                {protonWaiting ? 'Waiting for Proton…' : 'Open Proton sign-in'}
+              </Button>
+              <span class="min-w-0 flex-1 text-[11px] text-muted-foreground">
+                {protonMessage ??
+                  'If Proton asks for a CAPTCHA, sign in there first: it clears the challenge for this network.'}
+              </span>
+            </div>
+          {/if}
 
           {#if selected?.kind === 'jmap'}
             <label class="block">

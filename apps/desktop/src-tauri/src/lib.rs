@@ -717,6 +717,56 @@ fn server_target_locked(store: &Store, message_id: i64) -> Option<(Account, Stri
     Some((account, mailbox, uid as u32))
 }
 
+/// Event telling the UI that the Proton sign-in window reached a signed-in page.
+const PROTON_EVENT: &str = "trpn://proton";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProtonEvent {
+    ready: bool,
+}
+
+/// Open Proton's own sign-in page in a small window.
+///
+/// Proton challenges third-party API logins with a CAPTCHA from unfamiliar addresses. Signing in
+/// through Proton's web client from the same address is what clears that, so the window exists to
+/// let the user do it without leaving the app; the app then retries its own sign-in.
+#[tauri::command]
+fn open_proton_signin(app: AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("proton-signin") {
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let url = "https://account.proton.me/login"
+        .parse::<tauri::Url>()
+        .map_err(err)?;
+    let handle = app.clone();
+    tauri::WebviewWindowBuilder::new(&app, "proton-signin", tauri::WebviewUrl::External(url))
+        .title("Sign in to Proton")
+        .inner_size(520.0, 720.0)
+        .on_navigation(move |url| {
+            let on_proton = url
+                .domain()
+                .map(|domain| domain.ends_with("proton.me"))
+                .unwrap_or(false);
+            let path = url.path();
+            let signed_in = on_proton
+                && (path.starts_with("/mail")
+                    || path.starts_with("/u/")
+                    || path.starts_with("/dashboard"));
+            if signed_in {
+                let _ = handle.emit(PROTON_EVENT, ProtonEvent { ready: true });
+                if let Some(window) = handle.get_webview_window("proton-signin") {
+                    let _ = window.close();
+                }
+            }
+            true
+        })
+        .build()
+        .map_err(err)?;
+    Ok(())
+}
+
 /// Where the Proton helper and its session file are, derived from the database's own directory.
 fn proton_paths_for(state: &AppState) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
     let program = trpn_transport::proton_sidecar::locate().ok_or_else(|| {
@@ -3017,6 +3067,7 @@ pub fn run() {
             connect_calendar,
             disconnect_calendar,
             start_calendar_sync,
+            open_proton_signin,
             list_tags,
             save_tag,
             delete_tag,

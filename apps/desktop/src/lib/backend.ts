@@ -132,6 +132,7 @@ const OUTBOX_EVENT = 'trpn://outbox';
 const CALENDAR_EVENT = 'trpn://calendar';
 const CONTACTS_EVENT = 'trpn://contacts';
 const OAUTH_EVENT = 'trpn://oauth';
+const PROTON_EVENT = 'trpn://proton';
 
 export interface Backend {
   appInfo(): Promise<AppInfo>;
@@ -232,6 +233,8 @@ export interface Backend {
   deleteFolder(folderId: number): Promise<void>;
   /** Import an mbox archive or a single `.eml` message; resolves with how many were imported. */
   importMail(accountId: number, role: FolderRole, content: Uint8Array): Promise<number>;
+  /** Open Proton's own sign-in page in a small window. */
+  openProtonSignin(): Promise<void>;
   /** Open the provider's sign-in page; the result arrives through `onOAuthEvent`. */
   startOAuth(input: OAuthStartInput): Promise<void>;
   /** True when an account has an OAuth sign-in stored in the keyring. */
@@ -325,6 +328,7 @@ const tauriBackend: Backend = {
   renameFolder: (folderId, name) => invoke<void>('rename_folder', { folderId, name }),
   deleteFolder: (folderId) => invoke<void>('delete_folder', { folderId }),
   startOAuth: (input) => invoke<void>('start_oauth', { input }),
+  openProtonSignin: () => invoke<void>('open_proton_signin'),
   oauthStatus: (accountId) => invoke<boolean>('oauth_status', { accountId }),
   clearOAuth: (accountId) => invoke<void>('clear_oauth', { accountId })
 };
@@ -391,4 +395,16 @@ export async function onOAuthEvent(
 ): Promise<() => void> {
   if (!isTauri) return () => {};
   return listen<OAuthSignInEvent>(OAUTH_EVENT, (event) => handler(event.payload));
+}
+
+/** Fires when Proton's sign-in window reaches a signed-in page. */
+export interface ProtonSignInEvent {
+  ready: boolean;
+}
+
+export async function onProtonEvent(
+  handler: (event: ProtonSignInEvent) => void
+): Promise<() => void> {
+  if (!isTauri) return () => {};
+  return listen<ProtonSignInEvent>(PROTON_EVENT, (event) => handler(event.payload));
 }
