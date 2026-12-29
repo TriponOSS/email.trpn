@@ -122,8 +122,19 @@ updating silently.
 | **M3** Calendar & notes | CalDAV sync, ICS import/export, invites from mail, reminders | 🔄 discovery, pull, push, ICS read/write, invite import, event editor; reminders show in the agenda and as OS notifications |
 | **M4** Proton | Free-plan adapter through Proton's open-source crypto libraries | planned |
 | **M5** Packaging | Signed AppImage/deb/rpm, Windows and macOS bundles, auto-update | 🔄 deb bundle in CI, tag-driven release workflow for Linux/Windows/macOS written and never run; signing secrets and the updater key are the operator's step |
-| **M6** Power features | Command palette, tray + OS notifications, mbox/eml import, saved searches, per-account schedules | 🔄 palette, tray, notifications and mbox/`.eml` import landed; saved searches and per-account schedules planned |
-| **M7** Ecosystem | CardDAV contacts, JMAP provider, plugin hooks, localisation, accessibility pass, portable mode | 🔄 CardDAV contacts (store, sync, settings) and portable mode (`TRPN_DATA_DIR`, or a `portable.txt` marker beside the binary) landed; JMAP, plugin hooks, localisation and the accessibility pass planned |
+| **M6** Power features | Command palette, tray + OS notifications, mbox/eml import, saved searches, per-account schedules | ✅ palette, tray, notifications, mbox/`.eml` import, saved searches and per-account schedules |
+| **M7** Ecosystem | CardDAV contacts, JMAP provider, plugin hooks, localisation, accessibility pass, portable mode | 🔄 CardDAV contacts, event hooks (see below), an accessibility pass and portable mode (`TRPN_DATA_DIR`, or a `portable.txt` marker beside the binary) landed; JMAP and localisation planned |
+
+## Hooks
+
+Two events can run a command of your choosing, set under Settings → Sync → Commands. The command
+runs through `sh -c` with the event JSON on standard input and in `TRPN_PAYLOAD`, the event name in
+`TRPN_EVENT`; output is discarded and a failing command is ignored.
+
+| Setting | Fires when | Payload |
+| --- | --- | --- |
+| `hooks.newMail` | A sync pass stored new messages | `accountId`, `email`, `fetched`, `folders` |
+| `hooks.syncError` | A sync pass failed | `accountId`, `email`, `error` |
 
 ## Development
 

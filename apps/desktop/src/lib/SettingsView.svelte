@@ -443,6 +443,23 @@
   let syncStatus = $state<string | null>(null);
   let idlePush = $state(true);
   let notifications = $state(true);
+  const HOOK_NEW_MAIL = 'hooks.newMail';
+  const HOOK_SYNC_ERROR = 'hooks.syncError';
+  let hookNewMail = $state('');
+  let hookSyncError = $state('');
+  let hookFeedback = $state<Record<string, { ok: boolean; text: string }>>({});
+
+  async function saveHook(key: string, value: string) {
+    try {
+      await backend.setSetting(key, value.trim());
+      hookFeedback = {
+        ...hookFeedback,
+        [key]: { ok: true, text: value.trim() ? 'Saved.' : 'Cleared.' }
+      };
+    } catch (err) {
+      hookFeedback = { ...hookFeedback, [key]: { ok: false, text: describe(err) } };
+    }
+  }
 
   async function loadSync() {
     error = null;
@@ -455,6 +472,8 @@
       syncInterval = rawInterval ?? '10';
       idlePush = rawPush !== '0';
       notifications = rawNotify !== '0';
+      hookNewMail = (await backend.getSetting(HOOK_NEW_MAIL)) ?? '';
+      hookSyncError = (await backend.getSetting(HOOK_SYNC_ERROR)) ?? '';
       pending = await backend.pendingOutbox();
     } catch (err) {
       error = describe(err);
@@ -1672,6 +1691,64 @@
             </span>
           </span>
         </label>
+      </div>
+
+      <div class="mt-4 h-px bg-border/60" aria-hidden="true"></div>
+
+      <h3 class="mt-4 font-display text-sm font-semibold tracking-tight">Commands</h3>
+      <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+        Run a shell command when something happens. The event arrives as JSON on standard input and in
+        <code>TRPN_EVENT</code> and <code>TRPN_PAYLOAD</code>; output is discarded.
+      </p>
+      <div class="mt-3 divide-y divide-border/50">
+        <div class="flex flex-wrap items-center gap-2 py-3">
+          <span class="w-24 shrink-0 text-[13px] font-medium">New mail</span>
+          <Input
+            value={hookNewMail}
+            oninput={(e) => (hookNewMail = e.currentTarget.value)}
+            placeholder="notify-send 'New mail'"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Command to run when new mail arrives"
+            class="h-8 min-w-0 flex-1 font-mono text-xs"
+          />
+          <Button size="sm" onclick={() => void saveHook(HOOK_NEW_MAIL, hookNewMail)}>Save</Button>
+          {#if hookFeedback[HOOK_NEW_MAIL]}
+            <span
+              class={cn(
+                'min-w-0 text-[11px]',
+                hookFeedback[HOOK_NEW_MAIL].ok ? 'text-muted-foreground' : 'text-destructive'
+              )}
+              role="status"
+            >
+              {hookFeedback[HOOK_NEW_MAIL].text}
+            </span>
+          {/if}
+        </div>
+        <div class="flex flex-wrap items-center gap-2 py-3">
+          <span class="w-24 shrink-0 text-[13px] font-medium">Sync failure</span>
+          <Input
+            value={hookSyncError}
+            oninput={(e) => (hookSyncError = e.currentTarget.value)}
+            placeholder="logger -t trpn.mail"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Command to run when a sync pass fails"
+            class="h-8 min-w-0 flex-1 font-mono text-xs"
+          />
+          <Button size="sm" onclick={() => void saveHook(HOOK_SYNC_ERROR, hookSyncError)}>Save</Button>
+          {#if hookFeedback[HOOK_SYNC_ERROR]}
+            <span
+              class={cn(
+                'min-w-0 text-[11px]',
+                hookFeedback[HOOK_SYNC_ERROR].ok ? 'text-muted-foreground' : 'text-destructive'
+              )}
+              role="status"
+            >
+              {hookFeedback[HOOK_SYNC_ERROR].text}
+            </span>
+          {/if}
+        </div>
       </div>
 
       <div class="mt-4 h-px bg-border/60" aria-hidden="true"></div>

@@ -35,6 +35,8 @@ const SETTING_SYNC_INTERVAL: &str = "sync.intervalMinutes";
 const SETTING_SYNC_INTERVAL_DEFAULT_MINUTES: i64 = 10;
 /// When the last automatic sync pass started; kept as the fallback stamp for older installs.
 const SETTING_LAST_SYNC: &str = "sync.lastRun";
+/// Prefix for a command to run when an event happens, followed by the event name.
+const SETTING_HOOK_PREFIX: &str = "hooks.";
 /// Prefix for one account's own sync interval, followed by its id.
 const SETTING_SYNC_INTERVAL_ACCOUNT: &str = "sync.intervalMinutes.";
 /// Prefix for when one account was last synced automatically, followed by its id.
@@ -2038,7 +2040,35 @@ fn sync_now(state: &AppState, account: &Account) -> Result<trpn_transport::SyncR
     let lock = account_lock(account.id)?;
     let _syncing = lock.lock().map_err(err)?;
     let store = background_store(&state.store)?;
-    trpn_transport::sync_account(&store, account, secret.credential()).map_err(err)
+    match trpn_transport::sync_account(&store, account, secret.credential()) {
+        Ok(report) => {
+            if report.fetched > 0 {
+                run_hook(
+                    state,
+                    "newMail",
+                    &serde_json::json!({
+                        "accountId": account.id,
+                        "email": account.email,
+                        "fetched": report.fetched,
+                        "folders": report.folders,
+                    }),
+                );
+            }
+            Ok(report)
+        }
+        Err(error) => {
+            run_hook(
+                state,
+                "syncError",
+                &serde_json::json!({
+                    "accountId": account.id,
+                    "email": account.email,
+                    "error": error.to_string(),
+                }),
+            );
+            Err(err(error))
+        }
+    }
 }
 
 /// Announce events whose reminder is due, once each.
@@ -2380,6 +2410,40 @@ fn data_dir(app: &tauri::App) -> Result<std::path::PathBuf, Box<dyn std::error::
 fn read_setting(state: &AppState, key: &str) -> Option<String> {
     let store = state.store.lock().ok()?;
     store.setting(key).ok().flatten()
+}
+
+/// Run the command the user attached to an event, when there is one.
+///
+/// The payload arrives as JSON on standard input and in `TRPN_PAYLOAD`, the event name in
+/// `TRPN_EVENT`. Output is discarded and a command that fails is ignored, because a hook must
+/// never hold up the work that triggered it.
+fn run_hook(state: &AppState, event: &str, payload: &serde_json::Value) {
+    let Some(command) = read_setting(state, &format!("{SETTING_HOOK_PREFIX}{event}"))
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    else {
+        return;
+    };
+    let payload = payload.to_string();
+    let event = event.to_string();
+    std::thread::spawn(move || {
+        let Ok(mut child) = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&command)
+            .env("TRPN_EVENT", &event)
+            .env("TRPN_PAYLOAD", &payload)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            return;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(payload.as_bytes());
+        }
+        let _ = child.wait();
+    });
 }
 
 pub fn run() {
