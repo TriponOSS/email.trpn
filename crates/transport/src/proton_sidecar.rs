@@ -321,9 +321,13 @@ mod tests {
 
     #[test]
     fn a_failed_answer_becomes_an_error() {
-        let parsed: Value = serde_json::from_str(r#"{"id":1,"ok":false,"error":"not signed in"}"#).unwrap();
+        let parsed: Value =
+            serde_json::from_str(r#"{"id":1,"ok":false,"error":"not signed in"}"#).unwrap();
         assert_eq!(parsed.get("ok").and_then(Value::as_bool), Some(false));
-        assert_eq!(parsed.get("error").and_then(Value::as_str), Some("not signed in"));
+        assert_eq!(
+            parsed.get("error").and_then(Value::as_str),
+            Some("not signed in")
+        );
     }
 
     /// The helper when it has been built: from the environment, or where the CI Rust job puts it.
