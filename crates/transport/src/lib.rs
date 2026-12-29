@@ -8,7 +8,9 @@ pub mod vcard;
 use mail_parser::MimeHeaders;
 use serde::{Deserialize, Serialize};
 
-use trpn_core::{Account, AccountKind, CalendarEventInput, CalendarSource, ContactInput, FolderRole};
+use trpn_core::{
+    Account, AccountKind, CalendarEventInput, CalendarSource, ContactInput, FolderRole,
+};
 use trpn_store::{NewAttachment, NewMessage, Store, StoreError};
 
 /// How an account authenticates: a password (or app password), or an OAuth2 access token.
