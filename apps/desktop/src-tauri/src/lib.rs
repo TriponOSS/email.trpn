@@ -866,9 +866,7 @@ fn deliver_message(
     let built = trpn_transport::build_message(account, &outgoing).map_err(err)?;
 
     let delivered = match account.kind {
-        trpn_core::AccountKind::Jmap => {
-            trpn_transport::jmap_send(account, credential, &outgoing)
-        }
+        trpn_core::AccountKind::Jmap => trpn_transport::jmap_send(account, credential, &outgoing),
         _ => trpn_transport::send_message(account, credential, &built),
     };
     if let Err(error) = delivered {
@@ -1086,32 +1084,32 @@ fn start_send(input: SendInput, app: AppHandle, state: State<'_, AppState>) -> R
 #[tauri::command]
 fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
     std::thread::spawn(move || {
-    let outcome = match input.jmap_url.as_deref() {
-        Some(url) => trpn_transport::check_jmap_login(
-            &Account {
-                id: 0,
-                email: input.username.clone(),
-                display_name: String::new(),
-                kind: trpn_core::AccountKind::Jmap,
-                provider: "jmap".to_string(),
-                color: None,
-                imap_host: None,
-                imap_port: None,
-                smtp_host: None,
-                smtp_port: None,
-                username: Some(input.username.clone()),
-                jmap_url: Some(url.to_string()),
-                has_password: false,
-            },
-            trpn_transport::Credential::Password(&input.password),
-        ),
-        None => trpn_transport::check_login(
-            &input.host,
-            input.port,
-            &input.username,
-            trpn_transport::Credential::Password(&input.password),
-        ),
-    };
+        let outcome = match input.jmap_url.as_deref() {
+            Some(url) => trpn_transport::check_jmap_login(
+                &Account {
+                    id: 0,
+                    email: input.username.clone(),
+                    display_name: String::new(),
+                    kind: trpn_core::AccountKind::Jmap,
+                    provider: "jmap".to_string(),
+                    color: None,
+                    imap_host: None,
+                    imap_port: None,
+                    smtp_host: None,
+                    smtp_port: None,
+                    username: Some(input.username.clone()),
+                    jmap_url: Some(url.to_string()),
+                    has_password: false,
+                },
+                trpn_transport::Credential::Password(&input.password),
+            ),
+            None => trpn_transport::check_login(
+                &input.host,
+                input.port,
+                &input.username,
+                trpn_transport::Credential::Password(&input.password),
+            ),
+        };
         let payload = match outcome {
             Ok(count) => CheckEvent {
                 mailboxes: Some(count),
@@ -2376,10 +2374,8 @@ fn flush_outbox(state: &AppState, app: &AppHandle) {
                 .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
             match account.kind {
                 trpn_core::AccountKind::Jmap => {
-                    let parsed =
-                        trpn_transport::parse_message(&item.raw_mime, &[]).ok_or_else(|| {
-                            "the queued message could not be read".to_string()
-                        })?;
+                    let parsed = trpn_transport::parse_message(&item.raw_mime, &[])
+                        .ok_or_else(|| "the queued message could not be read".to_string())?;
                     let outgoing = trpn_transport::OutgoingMessage {
                         from_name: &account.display_name,
                         to: &parsed.to,

@@ -7,7 +7,7 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::{MailError, Credential};
+use crate::{Credential, MailError};
 
 const USER_AGENT: &str = "trpn.mail";
 /// The mail capability every request needs.
@@ -89,11 +89,13 @@ fn get_json(url: &str, authorization: &str) -> Result<Value, MailError> {
         .set("User-Agent", USER_AGENT)
         .call()
     {
-        Ok(response) => response
-            .into_json::<Value>()
-            .map_err(|error| MailError::Config(format!("the JMAP server sent unreadable JSON: {error}"))),
+        Ok(response) => response.into_json::<Value>().map_err(|error| {
+            MailError::Config(format!("the JMAP server sent unreadable JSON: {error}"))
+        }),
         Err(ureq::Error::Status(status, _)) => Err(status_error("the JMAP request", status)),
-        Err(error) => Err(MailError::Config(format!("the JMAP request failed: {error}"))),
+        Err(error) => Err(MailError::Config(format!(
+            "the JMAP request failed: {error}"
+        ))),
     }
 }
 
@@ -104,11 +106,13 @@ fn post_json(url: &str, authorization: &str, body: &Value) -> Result<Value, Mail
         .set("User-Agent", USER_AGENT)
         .send_json(body)
     {
-        Ok(response) => response
-            .into_json::<Value>()
-            .map_err(|error| MailError::Config(format!("the JMAP server sent unreadable JSON: {error}"))),
+        Ok(response) => response.into_json::<Value>().map_err(|error| {
+            MailError::Config(format!("the JMAP server sent unreadable JSON: {error}"))
+        }),
         Err(ureq::Error::Status(status, _)) => Err(status_error("the JMAP request", status)),
-        Err(error) => Err(MailError::Config(format!("the JMAP request failed: {error}"))),
+        Err(error) => Err(MailError::Config(format!(
+            "the JMAP request failed: {error}"
+        ))),
     }
 }
 
@@ -128,12 +132,10 @@ fn call(
     let replies = response
         .get("methodResponses")
         .and_then(Value::as_array)
-        .ok_or_else(|| {
-            MailError::Config("the JMAP server sent no method responses".to_string())
-        })?;
-    let reply = replies.first().ok_or_else(|| {
-        MailError::Config(format!("the JMAP server did not answer {method}"))
-    })?;
+        .ok_or_else(|| MailError::Config("the JMAP server sent no method responses".to_string()))?;
+    let reply = replies
+        .first()
+        .ok_or_else(|| MailError::Config(format!("the JMAP server did not answer {method}")))?;
     let name = reply.get(0).and_then(Value::as_str).unwrap_or_default();
     if name == "error" {
         let detail = reply
@@ -197,7 +199,9 @@ pub fn parse_session(document: &Value, login: &str) -> Result<Session, MailError
 pub fn discover(base: &str, login: &str, credential: Credential<'_>) -> Result<Session, MailError> {
     let base = base.trim().trim_end_matches('/');
     if base.is_empty() {
-        return Err(MailError::Config("no JMAP address for this account".to_string()));
+        return Err(MailError::Config(
+            "no JMAP address for this account".to_string(),
+        ));
     }
     let authorization = authorization(login, credential);
     let looks_like_session = base.ends_with("jmap") || base.ends_with(".json");
@@ -216,9 +220,8 @@ pub fn discover(base: &str, login: &str, credential: Credential<'_>) -> Result<S
             Err(error) => last_error = Some(error),
         }
     }
-    Err(last_error.unwrap_or_else(|| {
-        MailError::Config("no JMAP session could be discovered".to_string())
-    }))
+    Err(last_error
+        .unwrap_or_else(|| MailError::Config("no JMAP session could be discovered".to_string())))
 }
 
 fn parse_mailbox(value: &Value) -> Option<Mailbox> {
@@ -263,7 +266,11 @@ fn parse_address_list(value: Option<&Value>) -> Vec<String> {
         .map(|items| {
             items
                 .iter()
-                .filter_map(|item| item.get("email").and_then(Value::as_str).map(str::to_string))
+                .filter_map(|item| {
+                    item.get("email")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -522,10 +529,7 @@ pub struct Outgoing<'a> {
     pub body: &'a str,
 }
 
-fn identities(
-    session: &Session,
-    authorization: &str,
-) -> Result<(String, String), MailError> {
+fn identities(session: &Session, authorization: &str) -> Result<(String, String), MailError> {
     let response = call(
         session,
         authorization,
@@ -565,11 +569,19 @@ pub fn send(
     let drafts = boxes
         .iter()
         .find(|mailbox| mailbox.role.as_deref() == Some("drafts"))
-        .or_else(|| boxes.iter().find(|mailbox| mailbox.name.eq_ignore_ascii_case("drafts")));
+        .or_else(|| {
+            boxes
+                .iter()
+                .find(|mailbox| mailbox.name.eq_ignore_ascii_case("drafts"))
+        });
     let sent = boxes
         .iter()
         .find(|mailbox| mailbox.role.as_deref() == Some("sent"))
-        .or_else(|| boxes.iter().find(|mailbox| mailbox.name.eq_ignore_ascii_case("sent")));
+        .or_else(|| {
+            boxes
+                .iter()
+                .find(|mailbox| mailbox.name.eq_ignore_ascii_case("sent"))
+        });
     let draft_mailbox = drafts
         .ok_or_else(|| MailError::Config("the account has no Drafts mailbox".to_string()))?
         .id
@@ -695,10 +707,9 @@ mod tests {
 
     #[test]
     fn session_without_a_primary_account_falls_back_to_the_first() {
-        let document: Value = serde_json::from_str(
-            r#"{"apiUrl":"https://x/jmap","accounts":{"a1":{},"a2":{}}}"#,
-        )
-        .unwrap();
+        let document: Value =
+            serde_json::from_str(r#"{"apiUrl":"https://x/jmap","accounts":{"a1":{},"a2":{}}}"#)
+                .unwrap();
         assert_eq!(parse_session(&document, "me").unwrap().account_id, "a1");
     }
 

@@ -395,10 +395,7 @@ pub fn sync_account(
 const JMAP_BATCH: usize = 100;
 
 /// Open a JMAP session for an account, from its stored session address.
-fn jmap_session(
-    account: &Account,
-    credential: Credential<'_>,
-) -> Result<jmap::Session, MailError> {
+fn jmap_session(account: &Account, credential: Credential<'_>) -> Result<jmap::Session, MailError> {
     let base = account
         .jmap_url
         .clone()
@@ -424,7 +421,8 @@ pub fn sync_jmap_account(
             Some(role) => role_for_mailbox(role),
             None => role_for_mailbox(&mailbox.name),
         };
-        let folder = store.ensure_folder(account.id, &folder_name_for_mailbox(&mailbox.name), &role)?;
+        let folder =
+            store.ensure_folder(account.id, &folder_name_for_mailbox(&mailbox.name), &role)?;
         store.set_folder_imap_name(folder.id, &mailbox.id)?;
         report.folders += 1;
 
