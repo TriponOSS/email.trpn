@@ -877,9 +877,6 @@ fn push_proton_move(
     let Ok((program, session)) = proton_paths_for(state) else {
         return;
     };
-    let state = AppState {
-        store: Arc::clone(&state.store),
-    };
     std::thread::spawn(move || {
         let Ok(password) = stored_password(account.id) else {
             return;
@@ -1142,7 +1139,7 @@ fn spawn_account_sync(state: &AppState, app: &AppHandle, account: Account) {
     let store = Arc::clone(&state.store);
     let app = app.clone();
     std::thread::spawn(move || {
-        let outcome = sync_now(&AppState { store }, &account, &app);
+        let outcome = sync_now(&AppState { store }, &account);
         let payload = match outcome {
             Ok(report) => SyncEvent {
                 account_id: account.id,
@@ -2274,7 +2271,6 @@ fn build_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 fn sync_now(
     state: &AppState,
     account: &Account,
-    app: &AppHandle,
 ) -> Result<trpn_transport::SyncReport, String> {
     let secret = account_secret(state, account)?
         .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
@@ -2414,7 +2410,7 @@ fn spawn_idle_supervisor(app: AppHandle, store: Arc<Mutex<Store>>) {
                     )
                     .unwrap_or(false);
                     if changed {
-                        match sync_now(&state, &account, &handle) {
+                        match sync_now(&state, &account) {
                             Ok(report) => {
                                 if report.fetched > 0 && notifications_enabled(&state) {
                                     let plural = if report.fetched == 1 { "" } else { "s" };
@@ -2863,7 +2859,9 @@ fn set_message_tag(
     };
     // A JMAP account carries the tag as a custom keyword; other servers keep tags local.
     if let Some(tag) = tag {
-        if let Some((account, email_id)) = jmap_target(state.inner(), id) {
+        let jmap = server_id_target(state.inner(), id)
+            .filter(|(account, _)| account.kind == trpn_core::AccountKind::Jmap);
+        if let Some((account, email_id)) = jmap {
             let state = AppState {
                 store: Arc::clone(&state.store),
             };
