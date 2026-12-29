@@ -281,6 +281,13 @@ CREATE TABLE address_books (
 );
 "#;
 
+const MIGRATION_005: &str = r#"
+ALTER TABLE accounts ADD COLUMN jmap_url TEXT;
+ALTER TABLE messages ADD COLUMN jmap_id TEXT;
+
+CREATE INDEX idx_messages_jmap ON messages(folder_id, jmap_id);
+"#;
+
 pub use settings::OutboxItem;
 
 /// Row payload for inserting attachment metadata discovered while parsing a message.
@@ -370,6 +377,10 @@ impl Store {
             self.conn.execute_batch(MIGRATION_004)?;
             self.conn.pragma_update(None, "user_version", 4)?;
         }
+        if version < 5 {
+            self.conn.execute_batch(MIGRATION_005)?;
+            self.conn.pragma_update(None, "user_version", 5)?;
+        }
         Ok(())
     }
 
@@ -419,10 +430,19 @@ impl Store {
         Ok(())
     }
 
+    /// Point a JMAP account at its session address.
+    pub fn set_account_jmap_url(&self, id: i64, url: Option<&str>) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE accounts SET jmap_url = ?1 WHERE id = ?2",
+            params![url, id],
+        )?;
+        Ok(())
+    }
+
     pub fn accounts(&self) -> Result<Vec<Account>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, email, display_name, kind, provider, color, imap_host, imap_port, smtp_host,
-                    smtp_port, username
+                    smtp_port, username, jmap_url
              FROM accounts ORDER BY id",
         )?;
         let out = stmt
@@ -439,6 +459,7 @@ impl Store {
                     smtp_host: row.get(8)?,
                     smtp_port: row.get(9)?,
                     username: row.get(10)?,
+                    jmap_url: row.get(11)?,
                     has_password: false,
                 })
             })?
@@ -907,6 +928,45 @@ impl Store {
             )
             .optional()?;
         Ok(uid.flatten())
+    }
+
+    /// Remember which JMAP message a cached row mirrors.
+    pub fn set_message_jmap_id(&self, id: i64, jmap_id: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE messages SET jmap_id = ?1 WHERE id = ?2",
+            params![jmap_id, id],
+        )?;
+        Ok(())
+    }
+
+    /// JMAP message id of a cached message, when it has one.
+    pub fn message_jmap_id(&self, id: i64) -> Result<Option<String>, StoreError> {
+        let jmap_id = self
+            .conn
+            .query_row(
+                "SELECT jmap_id FROM messages WHERE id = ?1",
+                params![id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        Ok(jmap_id.flatten())
+    }
+
+    /// Existing message id for a JMAP id inside a folder, if it is already cached.
+    pub fn jmap_message_id_in_folder(
+        &self,
+        folder_id: i64,
+        jmap_id: &str,
+    ) -> Result<Option<i64>, StoreError> {
+        let id = self
+            .conn
+            .query_row(
+                "SELECT id FROM messages WHERE folder_id = ?1 AND jmap_id = ?2",
+                params![folder_id, jmap_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(id)
     }
 
     /// Remember the server-side mailbox name a folder maps onto.

@@ -8,6 +8,8 @@ pub use providers::{provider_by_id, provider_presets, ProviderAuth, ProviderPres
 #[serde(rename_all = "camelCase")]
 pub enum AccountKind {
     Imap,
+    /// A server that speaks JMAP directly (RFC 8620/8621).
+    Jmap,
     ProtonBridge,
     ProtonApi,
 }
@@ -16,6 +18,7 @@ impl AccountKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             AccountKind::Imap => "imap",
+            AccountKind::Jmap => "jmap",
             AccountKind::ProtonBridge => "protonBridge",
             AccountKind::ProtonApi => "protonApi",
         }
@@ -23,6 +26,7 @@ impl AccountKind {
 
     pub fn from_db(value: &str) -> Self {
         match value {
+            "jmap" => AccountKind::Jmap,
             "protonBridge" => AccountKind::ProtonBridge,
             "protonApi" => AccountKind::ProtonApi,
             _ => AccountKind::Imap,
@@ -46,6 +50,8 @@ pub struct Account {
     pub smtp_port: Option<i64>,
     /// Login name when it differs from the address (e.g. Proton Bridge short address).
     pub username: Option<String>,
+    /// JMAP session address, for accounts whose kind is `jmap`.
+    pub jmap_url: Option<String>,
     /// True when a password or token is stored in the OS keyring for this account.
     pub has_password: bool,
 }

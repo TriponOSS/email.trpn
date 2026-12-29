@@ -1,6 +1,7 @@
 pub mod caldav;
 pub mod carddav;
 pub mod ics;
+pub mod jmap;
 pub mod oauth;
 pub mod vcard;
 
@@ -388,6 +389,171 @@ pub fn sync_account(
 
     session.logout().map_err(imap_err)?;
     Ok(report)
+}
+
+/// Newest messages one JMAP sync pass caches per mailbox.
+const JMAP_BATCH: usize = 100;
+
+/// Open a JMAP session for an account, from its stored session address.
+fn jmap_session(
+    account: &Account,
+    credential: Credential<'_>,
+) -> Result<jmap::Session, MailError> {
+    let base = account
+        .jmap_url
+        .clone()
+        .ok_or_else(|| MailError::Config("no JMAP address for this account".to_string()))?;
+    let login = account
+        .username
+        .clone()
+        .unwrap_or_else(|| account.email.clone());
+    jmap::discover(&base, &login, credential)
+}
+
+/// Fetch new mail from a JMAP server into the local store. Runs synchronously.
+pub fn sync_jmap_account(
+    store: &Store,
+    account: &Account,
+    credential: Credential<'_>,
+) -> Result<SyncReport, MailError> {
+    let session = jmap_session(account, credential)?;
+    let mut report = SyncReport::default();
+
+    for mailbox in jmap::mailboxes(&session, credential)? {
+        let role = match mailbox.role.as_deref() {
+            Some(role) => role_for_mailbox(role),
+            None => role_for_mailbox(&mailbox.name),
+        };
+        let folder = store.ensure_folder(account.id, &folder_name_for_mailbox(&mailbox.name), &role)?;
+        store.set_folder_imap_name(folder.id, &mailbox.id)?;
+        report.folders += 1;
+
+        for email in jmap::emails(&session, credential, &mailbox.id, JMAP_BATCH)? {
+            if store
+                .jmap_message_id_in_folder(folder.id, &email.id)?
+                .is_some()
+            {
+                report.skipped += 1;
+                continue;
+            }
+            let to_refs: Vec<&str> = email.to.iter().map(String::as_str).collect();
+            let snippet = snippet_of(&email.body_text);
+            let cleaned_html = email.body_html.as_deref().map(sanitize_html);
+            let thread_id = store.assign_thread(account.id, &email.subject, email.received_at)?;
+            let message_id = store.insert_message(&NewMessage {
+                account_id: account.id,
+                folder_id: folder.id,
+                thread_id: Some(thread_id),
+                uid: None,
+                from_name: email.from_name.as_deref(),
+                from_email: email.from_email.as_deref(),
+                to: &to_refs,
+                subject: &email.subject,
+                snippet: &snippet,
+                body_text: Some(&email.body_text),
+                body_html: cleaned_html.as_deref(),
+                date: email.received_at,
+                is_read: email.is_read(),
+                is_starred: email.is_starred(),
+                has_attachments: email.has_attachment,
+                calendar_invite: None,
+            })?;
+            store.set_message_jmap_id(message_id, &email.id)?;
+            store.apply_rules(message_id)?;
+            report.fetched += 1;
+        }
+    }
+
+    Ok(report)
+}
+
+/// Read and star flags for one JMAP message.
+pub fn jmap_set_flags(
+    account: &Account,
+    credential: Credential<'_>,
+    email_id: &str,
+    seen: Option<bool>,
+    flagged: Option<bool>,
+) -> Result<(), MailError> {
+    let session = jmap_session(account, credential)?;
+    let mut keywords: Vec<(&str, bool)> = Vec::new();
+    if let Some(seen) = seen {
+        keywords.push(("$seen", seen));
+    }
+    if let Some(flagged) = flagged {
+        keywords.push(("$flagged", flagged));
+    }
+    if keywords.is_empty() {
+        return Ok(());
+    }
+    jmap::set_keywords(&session, credential, email_id, &keywords)
+}
+
+/// The server mailbox id for one of an account's folder roles.
+pub fn jmap_mailbox_id(
+    session: &jmap::Session,
+    credential: Credential<'_>,
+    role: &FolderRole,
+) -> Result<Option<String>, MailError> {
+    let wanted = role.as_str();
+    Ok(jmap::mailboxes(session, credential)?
+        .into_iter()
+        .find(|mailbox| mailbox.role.as_deref() == Some(wanted))
+        .map(|mailbox| mailbox.id))
+}
+
+/// Move one JMAP message into the folder with the given role.
+pub fn jmap_move(
+    account: &Account,
+    credential: Credential<'_>,
+    email_id: &str,
+    role: &FolderRole,
+) -> Result<(), MailError> {
+    let session = jmap_session(account, credential)?;
+    let Some(mailbox_id) = jmap_mailbox_id(&session, credential, role)? else {
+        return Err(MailError::Config(format!(
+            "this account has no {} mailbox",
+            role.as_str()
+        )));
+    };
+    jmap::move_email(&session, credential, email_id, &mailbox_id)
+}
+
+/// Destroy one JMAP message.
+pub fn jmap_delete(
+    account: &Account,
+    credential: Credential<'_>,
+    email_id: &str,
+) -> Result<(), MailError> {
+    let session = jmap_session(account, credential)?;
+    jmap::destroy_email(&session, credential, email_id)
+}
+
+/// Send one message through JMAP submission.
+pub fn jmap_send(
+    account: &Account,
+    credential: Credential<'_>,
+    message: &OutgoingMessage<'_>,
+) -> Result<(), MailError> {
+    let session = jmap_session(account, credential)?;
+    jmap::send(
+        &session,
+        credential,
+        &jmap::Outgoing {
+            from_name: message.from_name,
+            to: message.to,
+            cc: message.cc,
+            subject: message.subject,
+            body: message.body,
+        },
+    )?;
+    Ok(())
+}
+
+/// Verify JMAP credentials, returning how many mailboxes the account exposes.
+pub fn check_jmap_login(account: &Account, credential: Credential<'_>) -> Result<usize, MailError> {
+    let session = jmap_session(account, credential)?;
+    Ok(jmap::mailboxes(&session, credential)?.len())
 }
 
 /// What one calendar sync pass changed.

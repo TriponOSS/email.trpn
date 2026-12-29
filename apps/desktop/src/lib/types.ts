@@ -3,7 +3,7 @@ export type ViewId = 'mail' | 'calendar' | 'notes' | 'settings';
 /** Sort order for message streams. */
 export type MailSort = 'date' | 'sender' | 'account';
 
-export type AccountKind = 'imap' | 'protonBridge' | 'protonApi';
+export type AccountKind = 'imap' | 'jmap' | 'protonBridge' | 'protonApi';
 export type ProviderAuth = 'password' | 'appPassword' | 'oauth2';
 
 export interface ProviderPreset {
@@ -33,6 +33,8 @@ export interface Account {
   smtpHost: string | null;
   smtpPort: number | null;
   username: string | null;
+  /** JMAP session address, for accounts whose kind is `jmap`. */
+  jmapUrl: string | null;
   /** True when a password or token is stored in the OS keyring for this account. */
   hasPassword: boolean;
 }

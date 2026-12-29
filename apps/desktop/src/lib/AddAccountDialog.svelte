@@ -23,6 +23,7 @@
   let displayName = $state('');
   let password = $state('');
   let username = $state('');
+  let jmapUrl = $state('');
   let imapHost = $state('');
   let imapPort = $state('');
   let smtpHost = $state('');
@@ -154,15 +155,16 @@
   }
 
   async function testConnection() {
-    if (testing || !imapHost.trim()) return;
+    if (testing || !(imapHost.trim() || jmapUrl.trim())) return;
     testing = true;
     checkMessage = null;
     try {
       await backend.startCheck({
-        host: imapHost.trim(),
+        host: jmapUrl.trim() || imapHost.trim(),
         port: portValue(imapPort) ?? 993,
         username: username.trim() || email.trim(),
-        password
+        password,
+        jmapUrl: jmapUrl.trim() || null
       });
     } catch (err) {
       testing = false;
@@ -179,8 +181,9 @@
     imapPort = preset.imapPort ? String(preset.imapPort) : '';
     smtpHost = preset.smtpHost ?? '';
     smtpPort = preset.smtpPort ? String(preset.smtpPort) : '';
+    jmapUrl = '';
     username = '';
-    manualOpen = preset.imapHost === null;
+    manualOpen = preset.imapHost === null && preset.kind !== 'jmap';
     appPasswordMode = false;
     oauthWaiting = false;
     oauthMessage = null;
@@ -211,7 +214,8 @@
         smtpHost: smtpHost.trim() || null,
         smtpPort: portValue(smtpPort),
         username: username.trim() || null,
-        password: password || null
+        password: password || null,
+        jmapUrl: selected.kind === 'jmap' ? jmapUrl.trim() || null : null
       });
       oncreated(created);
       onclose();
@@ -390,7 +394,24 @@
             />
           </label>
 
-          <div>
+          {#if selected?.kind === 'jmap'}
+            <label class="block">
+              <span class="mb-1.5 block text-xs font-medium">JMAP address</span>
+              <Input
+                value={jmapUrl}
+                oninput={(e) => (jmapUrl = e.currentTarget.value)}
+                placeholder="https://mail.example.com"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <span class="mt-1.5 block text-[11px] text-muted-foreground">
+                The server root or its session address. trpn.mail asks for {jmapUrl.trim() || 'the server'}
+                /.well-known/jmap and signs in with the address and password above.
+              </span>
+            </label>
+          {/if}
+
+          <div class={selected?.kind === 'jmap' ? 'hidden' : undefined}>
             <button
               type="button"
               class="flex w-full cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
@@ -514,18 +535,27 @@
             <dt class="w-24 shrink-0 text-xs text-muted-foreground">Display name</dt>
             <dd class="min-w-0 flex-1 truncate text-[13px]">{displayName || '—'}</dd>
           </div>
-          <div class="flex items-center gap-3 py-2.5">
-            <dt class="w-24 shrink-0 text-xs text-muted-foreground">IMAP</dt>
-            <dd class="min-w-0 flex-1 truncate font-mono text-[11px]">
-              {imapHost || '—'}{imapPort ? `:${imapPort}` : ''}
-            </dd>
-          </div>
-          <div class="flex items-center gap-3 py-2.5">
-            <dt class="w-24 shrink-0 text-xs text-muted-foreground">SMTP</dt>
-            <dd class="min-w-0 flex-1 truncate font-mono text-[11px]">
-              {smtpHost || '—'}{smtpPort ? `:${smtpPort}` : ''}
-            </dd>
-          </div>
+          {#if selected?.kind === 'jmap'}
+            <div class="flex items-center gap-3 py-2.5">
+              <dt class="w-24 shrink-0 text-xs text-muted-foreground">JMAP</dt>
+              <dd class="min-w-0 flex-1 truncate font-mono text-[11px]">{jmapUrl || '—'}</dd>
+            </div>
+          {:else}
+            <div class="flex items-center gap-3 py-2.5">
+              <dt class="w-24 shrink-0 text-xs text-muted-foreground">IMAP</dt>
+              <dd class="min-w-0 flex-1 truncate font-mono text-[11px]">
+                {imapHost || '—'}{imapPort ? `:${imapPort}` : ''}
+              </dd>
+            </div>
+          {/if}
+          {#if selected?.kind !== 'jmap'}
+            <div class="flex items-center gap-3 py-2.5">
+              <dt class="w-24 shrink-0 text-xs text-muted-foreground">SMTP</dt>
+              <dd class="min-w-0 flex-1 truncate font-mono text-[11px]">
+                {smtpHost || '—'}{smtpPort ? `:${smtpPort}` : ''}
+              </dd>
+            </div>
+          {/if}
           <div class="flex items-center gap-3 py-2.5">
             <dt class="w-24 shrink-0 text-xs text-muted-foreground">Credentials</dt>
             <dd class="min-w-0 flex-1 text-[13px]">
@@ -539,7 +569,7 @@
             variant="outline"
             size="sm"
             onclick={() => void testConnection()}
-            disabled={testing || !imapHost.trim() || !password}
+            disabled={testing || !(imapHost.trim() || jmapUrl.trim()) || !password}
           >
             {testing ? 'Testing…' : 'Test connection'}
           </Button>
@@ -552,12 +582,16 @@
             </span>
           {:else}
             <span class="text-[11px] text-muted-foreground">
-              Signs in over TLS to {imapHost || 'the IMAP host'} before anything is stored.
+              {#if selected?.kind === 'jmap'}
+                Asks {jmapUrl || 'the server'} for its JMAP session before anything is stored.
+              {:else}
+                Signs in over TLS to {imapHost || 'the IMAP host'} before anything is stored.
+              {/if}
             </span>
           {/if}
         </div>
 
-        {#if selected && !imapHost}
+        {#if selected && selected?.kind !== 'jmap' && !imapHost}
           <p class="rounded-lg bg-primary/10 px-3 py-2 text-xs leading-relaxed text-primary">
             No IMAP host yet: add one in the server settings step, otherwise syncing cannot start.
           </p>

@@ -92,6 +92,8 @@ struct CheckInput {
     port: u16,
     username: String,
     password: String,
+    /// Set for JMAP accounts, where the address is the session URL rather than a host.
+    jmap_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -502,6 +504,8 @@ struct AddAccountInput {
     smtp_port: Option<i64>,
     username: Option<String>,
     password: Option<String>,
+    /// JMAP session address for accounts whose provider speaks JMAP.
+    jmap_url: Option<String>,
 }
 
 #[tauri::command]
@@ -578,6 +582,12 @@ fn add_account(input: AddAccountInput, state: State<'_, AppState>) -> Result<Acc
     let smtp_host = input.smtp_host.clone().or_else(|| preset.smtp_host.clone());
     let smtp_port = input.smtp_port.or(preset.smtp_port.map(i64::from));
     let username = input.username.clone();
+    let jmap_url = input
+        .jmap_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
 
     let mut account = {
         let store = state.store.lock().map_err(err)?;
@@ -590,6 +600,11 @@ fn add_account(input: AddAccountInput, state: State<'_, AppState>) -> Result<Acc
                 None,
             )
             .map_err(err)?;
+        if preset.kind == trpn_core::AccountKind::Jmap {
+            store
+                .set_account_jmap_url(account.id, jmap_url.as_deref())
+                .map_err(err)?;
+        }
         store
             .set_account_servers(
                 account.id,
@@ -622,6 +637,7 @@ fn add_account(input: AddAccountInput, state: State<'_, AppState>) -> Result<Acc
     account.smtp_host = smtp_host;
     account.smtp_port = smtp_port;
     account.username = username;
+    account.jmap_url = jmap_url;
     account.has_password = stored_password(account.id)?.is_some();
     Ok(account)
 }
@@ -699,8 +715,42 @@ fn server_target_locked(store: &Store, message_id: i64) -> Option<(Account, Stri
     Some((account, mailbox, uid as u32))
 }
 
+/// The JMAP coordinates of a cached message, when its account speaks JMAP.
+fn jmap_target(state: &AppState, message_id: i64) -> Option<(Account, String)> {
+    let store = state.store.lock().ok()?;
+    jmap_target_locked(&store, message_id)
+}
+
+fn jmap_target_locked(store: &Store, message_id: i64) -> Option<(Account, String)> {
+    let summary = store.message_summary(message_id).ok()??;
+    let account = store.account(summary.account_id).ok()??;
+    if account.kind != trpn_core::AccountKind::Jmap {
+        return None;
+    }
+    let email_id = store.message_jmap_id(message_id).ok()??;
+    Some((account, email_id))
+}
+
 /// Best-effort push of a flag change to the server that owns the message.
 fn push_flags(state: &AppState, message_id: i64, seen: bool, flagged: bool) {
+    if let Some((account, email_id)) = jmap_target(state, message_id) {
+        let state = AppState {
+            store: Arc::clone(&state.store),
+        };
+        std::thread::spawn(move || {
+            let Ok(Some(secret)) = account_secret(&state, &account) else {
+                return;
+            };
+            let _ = trpn_transport::jmap_set_flags(
+                &account,
+                secret.credential(),
+                &email_id,
+                Some(seen),
+                Some(flagged),
+            );
+        });
+        return;
+    }
     let Some((account, mailbox, uid)) = server_target(state, message_id) else {
         return;
     };
@@ -718,6 +768,18 @@ fn push_flags(state: &AppState, message_id: i64, seen: bool, flagged: bool) {
 
 /// Best-effort push of a deletion to the server that owns the message.
 fn push_delete(state: &AppState, message_id: i64) {
+    if let Some((account, email_id)) = jmap_target(state, message_id) {
+        let state = AppState {
+            store: Arc::clone(&state.store),
+        };
+        std::thread::spawn(move || {
+            let Ok(Some(secret)) = account_secret(&state, &account) else {
+                return;
+            };
+            let _ = trpn_transport::jmap_delete(&account, secret.credential(), &email_id);
+        });
+        return;
+    }
     let Some((account, mailbox, uid)) = server_target(state, message_id) else {
         return;
     };
@@ -729,6 +791,19 @@ fn push_delete(state: &AppState, message_id: i64) {
             return;
         };
         let _ = trpn_transport::delete_message(&account, secret.credential(), &mailbox, uid);
+    });
+}
+
+/// Best-effort push of a JMAP move to the server that owns the message.
+fn push_jmap_move(state: &AppState, account: Account, email_id: String, role: FolderRole) {
+    let state = AppState {
+        store: Arc::clone(&state.store),
+    };
+    std::thread::spawn(move || {
+        let Ok(Some(secret)) = account_secret(&state, &account) else {
+            return;
+        };
+        let _ = trpn_transport::jmap_move(&account, secret.credential(), &email_id, &role);
     });
 }
 
@@ -790,7 +865,13 @@ fn deliver_message(
     };
     let built = trpn_transport::build_message(account, &outgoing).map_err(err)?;
 
-    if let Err(error) = trpn_transport::send_message(account, credential, &built) {
+    let delivered = match account.kind {
+        trpn_core::AccountKind::Jmap => {
+            trpn_transport::jmap_send(account, credential, &outgoing)
+        }
+        _ => trpn_transport::send_message(account, credential, &built),
+    };
+    if let Err(error) = delivered {
         let raw = trpn_transport::message_bytes(&built);
         let retry_at = now_ts() + outbox_backoff(0);
         let store = store.lock().map_err(err)?;
@@ -879,7 +960,7 @@ fn delete_message(id: i64, state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 fn move_message(id: i64, role: String, state: State<'_, AppState>) -> Result<(), String> {
     let role = FolderRole::from_db(&role);
-    let (origin, target_mailbox) = {
+    let (origin, target_mailbox, jmap) = {
         let store = state.store.lock().map_err(err)?;
         let summary = store
             .message_summary(id)
@@ -897,9 +978,14 @@ fn move_message(id: i64, role: String, state: State<'_, AppState>) -> Result<(),
         let target_mailbox = store.folder_imap_name(folder.id).map_err(err)?;
         // Resolve the server location before the local row moves out from under us.
         let origin = server_target_locked(&store, id);
+        let jmap = jmap_target_locked(&store, id);
         store.move_message(id, &role).map_err(err)?;
-        (origin, target_mailbox)
+        (origin, target_mailbox, jmap)
     };
+    if let Some((account, email_id)) = jmap {
+        push_jmap_move(&state, account, email_id, role);
+        return Ok(());
+    }
     if let (Some(origin), Some(target_mailbox)) = (origin, target_mailbox) {
         if origin.1 != target_mailbox {
             push_move_from(&state, origin, target_mailbox);
@@ -1000,12 +1086,32 @@ fn start_send(input: SendInput, app: AppHandle, state: State<'_, AppState>) -> R
 #[tauri::command]
 fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
     std::thread::spawn(move || {
-        let outcome = trpn_transport::check_login(
+    let outcome = match input.jmap_url.as_deref() {
+        Some(url) => trpn_transport::check_jmap_login(
+            &Account {
+                id: 0,
+                email: input.username.clone(),
+                display_name: String::new(),
+                kind: trpn_core::AccountKind::Jmap,
+                provider: "jmap".to_string(),
+                color: None,
+                imap_host: None,
+                imap_port: None,
+                smtp_host: None,
+                smtp_port: None,
+                username: Some(input.username.clone()),
+                jmap_url: Some(url.to_string()),
+                has_password: false,
+            },
+            trpn_transport::Credential::Password(&input.password),
+        ),
+        None => trpn_transport::check_login(
             &input.host,
             input.port,
             &input.username,
             trpn_transport::Credential::Password(&input.password),
-        );
+        ),
+    };
         let payload = match outcome {
             Ok(count) => CheckEvent {
                 mailboxes: Some(count),
@@ -2040,7 +2146,13 @@ fn sync_now(state: &AppState, account: &Account) -> Result<trpn_transport::SyncR
     let lock = account_lock(account.id)?;
     let _syncing = lock.lock().map_err(err)?;
     let store = background_store(&state.store)?;
-    match trpn_transport::sync_account(&store, account, secret.credential()) {
+    let outcome = match account.kind {
+        trpn_core::AccountKind::Jmap => {
+            trpn_transport::sync_jmap_account(&store, account, secret.credential())
+        }
+        _ => trpn_transport::sync_account(&store, account, secret.credential()),
+    };
+    match outcome {
         Ok(report) => {
             if report.fetched > 0 {
                 run_hook(
@@ -2262,8 +2374,27 @@ fn flush_outbox(state: &AppState, app: &AppHandle) {
             };
             let secret = account_secret(state, &account)?
                 .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
-            trpn_transport::send_raw_message(&account, secret.credential(), &item.raw_mime)
-                .map_err(err)?;
+            match account.kind {
+                trpn_core::AccountKind::Jmap => {
+                    let parsed =
+                        trpn_transport::parse_message(&item.raw_mime, &[]).ok_or_else(|| {
+                            "the queued message could not be read".to_string()
+                        })?;
+                    let outgoing = trpn_transport::OutgoingMessage {
+                        from_name: &account.display_name,
+                        to: &parsed.to,
+                        cc: &parsed.cc,
+                        subject: &parsed.subject,
+                        body: &parsed.body_text,
+                    };
+                    trpn_transport::jmap_send(&account, secret.credential(), &outgoing)
+                        .map_err(err)?;
+                }
+                _ => {
+                    trpn_transport::send_raw_message(&account, secret.credential(), &item.raw_mime)
+                        .map_err(err)?;
+                }
+            }
             if account.imap_host.is_some() {
                 let mailbox = {
                     let store = state.store.lock().map_err(err)?;

@@ -44,6 +44,8 @@ export interface AddAccountInput {
   smtpPort?: number | null;
   username?: string | null;
   password?: string | null;
+  /** JMAP session address, for providers whose kind is `jmap`. */
+  jmapUrl?: string | null;
 }
 
 export interface SyncReport {
@@ -77,6 +79,8 @@ export interface CheckInput {
   port: number;
   username: string;
   password: string;
+  /** Set for JMAP accounts, where the address is the session URL rather than a host. */
+  jmapUrl?: string | null;
 }
 
 export interface CheckResultEvent {
