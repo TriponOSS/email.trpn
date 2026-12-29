@@ -823,7 +823,8 @@ mod tests {
         assert!(!email.is_starred());
         assert!(email.has_attachment);
         assert_eq!(email.mailbox_ids, vec!["mb-inbox".to_string()]);
-        assert_eq!(email.received_at, 1_798_454_600);
+        // 2026-12-28T09:30:00Z
+        assert_eq!(email.received_at, 1_798_450_200);
     }
 
     #[test]
