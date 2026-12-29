@@ -97,8 +97,8 @@ apps/desktop/
 > Proton free accounts are reached through a small Go helper (`sidecars/proton`, built on
 > go-proton-api and gopenpgp) that signs in with SRP, unlocks the account keys, and decrypts on the
 > device. It is built and bundled with every release, so nothing extra has to be installed; building
-> the app from source needs Go for that helper. Flags, moves and deletes stay local for Proton for
-> now, and two-factor sign-in is not handled yet.
+> the app from source needs Go for that helper. Read/star flags, moves and deletes are pushed back to
+> Proton, and two-factor sign-in is handled when the six-digit code is supplied.
 >
 > Proton free accounts have no IMAP/SMTP/POP3 access, so they can only be reached through Proton's
 > undocumented API (E2EE handled locally) or Proton Bridge on a paid plan. The unofficial path is
