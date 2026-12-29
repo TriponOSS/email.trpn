@@ -127,6 +127,20 @@ jobs:
       - name: Install frontend deps
         working-directory: apps/desktop
         run: bun install --frozen-lockfile
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: sidecars/proton/go.sum
+      - name: Build the Proton helper
+        working-directory: sidecars/proton
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p ../../apps/desktop/src-tauri/binaries
+          go build -trimpath -ldflags "-s -w" \
+            -o ../../apps/desktop/src-tauri/binaries/proton-sidecar-x86_64-unknown-linux-gnu .
       - name: Build deb
         working-directory: apps/desktop
         run: bun run tauri build --bundles deb

@@ -94,6 +94,12 @@ apps/desktop/
 | Any other server | IMAP + SMTP | password | catalogue ✅ · manual host entry and sync written, unverified |
 | JMAP servers (Fastmail, Cyrus, Stalwart, Apache James) | JMAP | password / app password | catalogue ✅ · session discovery, sync, flags, moves, deletes and submission written, unverified |
 
+> Proton free accounts are reached through a small Go helper (`sidecars/proton`, built on
+> go-proton-api and gopenpgp) that signs in with SRP, unlocks the account keys, and decrypts on the
+> device. It is built and bundled with every release, so nothing extra has to be installed; building
+> the app from source needs Go for that helper. Flags, moves and deletes stay local for Proton for
+> now, and two-factor sign-in is not handled yet.
+>
 > Proton free accounts have no IMAP/SMTP/POP3 access, so they can only be reached through Proton's
 > undocumented API (E2EE handled locally) or Proton Bridge on a paid plan. The unofficial path is
 > flagged in the app and is not affiliated with Proton AG.
