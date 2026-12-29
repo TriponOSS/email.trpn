@@ -49,6 +49,11 @@ jobs:
         run: go vet ./...
       - name: Offline crypto self-test
         run: echo '{"id":1,"command":"selftest"}' | go run .
+      - name: Build the mail probe
+        working-directory: tools/mailprobe
+        run: |
+          go build ./...
+          go vet ./...
 
   rust:
     name: Rust (fmt + clippy + test)

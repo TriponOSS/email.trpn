@@ -9,3 +9,6 @@ local://*
 # Go sidecar build output
 sidecars/proton/proton-sidecar
 apps/desktop/src-tauri/binaries/
+
+# mail probe build output
+tools/mailprobe/mailprobe
