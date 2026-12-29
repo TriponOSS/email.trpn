@@ -237,7 +237,14 @@ mod tests {
     fn catalog_covers_required_providers_and_ids_are_unique() {
         let presets = provider_presets();
         let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
-        for required in ["google", "microsoft", "proton", "proton-bridge", "jmap", "custom"] {
+        for required in [
+            "google",
+            "microsoft",
+            "proton",
+            "proton-bridge",
+            "jmap",
+            "custom",
+        ] {
             assert!(ids.contains(&required), "missing provider {required}");
         }
         let mut sorted = ids.clone();
