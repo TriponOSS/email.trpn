@@ -74,7 +74,11 @@ fn probe(session: &mut imap::Session<TcpStream>, mailbox: &str) {
             fetches.len(),
             fetches
                 .iter()
-                .map(|fetch| (fetch.uid, fetch.flags().len(), fetch.body().map(<[u8]>::len)))
+                .map(|fetch| (
+                    fetch.uid,
+                    fetch.flags().len(),
+                    fetch.body().map(<[u8]>::len)
+                ))
                 .collect::<Vec<_>>()
         ),
         Err(error) => eprintln!("probe {mailbox}: UID FETCH 1:* failed: {error}"),
