@@ -290,6 +290,13 @@ ALTER TABLE messages ADD COLUMN jmap_id TEXT;
 CREATE INDEX idx_messages_jmap ON messages(folder_id, jmap_id);
 "#;
 
+const MIGRATION_007: &str = r#"
+ALTER TABLE messages RENAME COLUMN jmap_id TO server_id;
+
+DROP INDEX IF EXISTS idx_messages_jmap;
+CREATE INDEX idx_messages_server ON messages(folder_id, server_id);
+"#;
+
 const MIGRATION_006: &str = r#"
 CREATE TABLE tags (
     id INTEGER PRIMARY KEY,
@@ -402,6 +409,10 @@ impl Store {
         if version < 6 {
             self.conn.execute_batch(MIGRATION_006)?;
             self.conn.pragma_update(None, "user_version", 6)?;
+        }
+        if version < 7 {
+            self.conn.execute_batch(MIGRATION_007)?;
+            self.conn.pragma_update(None, "user_version", 7)?;
         }
         Ok(())
     }
@@ -952,39 +963,39 @@ impl Store {
         Ok(uid.flatten())
     }
 
-    /// Remember which JMAP message a cached row mirrors.
-    pub fn set_message_jmap_id(&self, id: i64, jmap_id: &str) -> Result<(), StoreError> {
+    /// Remember the id a server that has no UIDs uses for a cached row (JMAP, Proton).
+    pub fn set_message_server_id(&self, id: i64, server_id: &str) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE messages SET jmap_id = ?1 WHERE id = ?2",
-            params![jmap_id, id],
+            "UPDATE messages SET server_id = ?1 WHERE id = ?2",
+            params![server_id, id],
         )?;
         Ok(())
     }
 
-    /// JMAP message id of a cached message, when it has one.
-    pub fn message_jmap_id(&self, id: i64) -> Result<Option<String>, StoreError> {
-        let jmap_id = self
+    /// Server id of a cached message, for servers that have no UIDs.
+    pub fn message_server_id(&self, id: i64) -> Result<Option<String>, StoreError> {
+        let server_id = self
             .conn
             .query_row(
-                "SELECT jmap_id FROM messages WHERE id = ?1",
+                "SELECT server_id FROM messages WHERE id = ?1",
                 params![id],
                 |row| row.get::<_, Option<String>>(0),
             )
             .optional()?;
-        Ok(jmap_id.flatten())
+        Ok(server_id.flatten())
     }
 
-    /// Existing message id for a JMAP id inside a folder, if it is already cached.
-    pub fn jmap_message_id_in_folder(
+    /// Existing message id for a server id inside a folder, if it is already cached.
+    pub fn server_message_id_in_folder(
         &self,
         folder_id: i64,
-        jmap_id: &str,
+        server_id: &str,
     ) -> Result<Option<i64>, StoreError> {
         let id = self
             .conn
             .query_row(
-                "SELECT id FROM messages WHERE folder_id = ?1 AND jmap_id = ?2",
-                params![folder_id, jmap_id],
+                "SELECT id FROM messages WHERE folder_id = ?1 AND server_id = ?2",
+                params![folder_id, server_id],
                 |row| row.get::<_, i64>(0),
             )
             .optional()?;

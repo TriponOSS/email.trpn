@@ -164,7 +164,8 @@
         port: portValue(imapPort) ?? 993,
         username: username.trim() || email.trim(),
         password,
-        jmapUrl: jmapUrl.trim() || null
+        jmapUrl: jmapUrl.trim() || null,
+        provider: selected?.id ?? null
       });
     } catch (err) {
       testing = false;

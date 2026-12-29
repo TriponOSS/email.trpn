@@ -3,7 +3,10 @@ pub mod carddav;
 pub mod ics;
 pub mod jmap;
 pub mod oauth;
+pub mod proton_sidecar;
 pub mod vcard;
+
+use std::path::Path;
 
 use mail_parser::MimeHeaders;
 use serde::{Deserialize, Serialize};
@@ -430,7 +433,7 @@ pub fn sync_jmap_account(
 
         for email in jmap::emails(&session, credential, &mailbox.id, JMAP_BATCH)? {
             if store
-                .jmap_message_id_in_folder(folder.id, &email.id)?
+                .server_message_id_in_folder(folder.id, &email.id)?
                 .is_some()
             {
                 report.skipped += 1;
@@ -458,7 +461,7 @@ pub fn sync_jmap_account(
                 has_attachments: email.has_attachment,
                 calendar_invite: None,
             })?;
-            store.set_message_jmap_id(message_id, &email.id)?;
+            store.set_message_server_id(message_id, &email.id)?;
             store.apply_rules(message_id)?;
             report.fetched += 1;
         }
@@ -555,6 +558,121 @@ pub fn check_jmap_login(account: &Account, credential: Credential<'_>) -> Result
     let session = jmap_session(account, credential)?;
     Ok(jmap::mailboxes(&session, credential)?.len())
 }
+/// Newest messages one Proton sync pass caches per mailbox.
+const PROTON_BATCH: usize = 50;
+
+/// Open the Proton sidecar, signing in with the password when one is given and resuming the stored
+/// session otherwise.
+fn proton_session(
+    program: &Path,
+    state: &Path,
+    account: &Account,
+    password: Option<&str>,
+) -> Result<proton_sidecar::Sidecar, MailError> {
+    let mut sidecar = proton_sidecar::Sidecar::start(program, state)?;
+    match password {
+        Some(password) => sidecar.login(&account.email, password)?,
+        None => sidecar.resume()?,
+    }
+    Ok(sidecar)
+}
+
+/// Verify Proton credentials, returning how many mailboxes the account exposes.
+pub fn check_proton_login(
+    program: &Path,
+    state: &Path,
+    username: &str,
+    password: &str,
+) -> Result<usize, MailError> {
+    let mut sidecar = proton_sidecar::Sidecar::start(program, state)?;
+    sidecar.login(username, password)?;
+    Ok(sidecar.mailboxes()?.len())
+}
+
+/// Fetch new mail from a Proton account into the local store, decrypting through the sidecar.
+pub fn sync_proton_account(
+    store: &Store,
+    account: &Account,
+    password: Option<&str>,
+    program: &Path,
+    state: &Path,
+) -> Result<SyncReport, MailError> {
+    let mut sidecar = proton_session(program, state, account, password)?;
+    let mut report = SyncReport::default();
+
+    for mailbox in sidecar.mailboxes()? {
+        let role = role_for_mailbox(&mailbox.name);
+        let folder =
+            store.ensure_folder(account.id, &folder_name_for_mailbox(&mailbox.name), &role)?;
+        store.set_folder_imap_name(folder.id, &mailbox.name)?;
+        report.folders += 1;
+
+        for summary in sidecar.messages(&mailbox.name, PROTON_BATCH)? {
+            if store
+                .server_message_id_in_folder(folder.id, &summary.id)?
+                .is_some()
+            {
+                report.skipped += 1;
+                continue;
+            }
+            let body = sidecar.read(&summary.id)?;
+            let is_html = body.mime_type.contains("html");
+            let text = if is_html {
+                String::new()
+            } else {
+                body.body.clone()
+            };
+            let html = if is_html {
+                Some(sanitize_html(&body.body))
+            } else {
+                None
+            };
+            let plain = if text.is_empty() { &body.body } else { &text };
+            let snippet = snippet_of(plain);
+            let thread_id = store.assign_thread(account.id, &body.subject, body.time)?;
+            let to_refs: Vec<&str> = body.to.iter().map(String::as_str).collect();
+            let message_id = store.insert_message(&NewMessage {
+                account_id: account.id,
+                folder_id: folder.id,
+                thread_id: Some(thread_id),
+                uid: None,
+                from_name: None,
+                from_email: Some(&body.from),
+                to: &to_refs,
+                subject: &body.subject,
+                snippet: &snippet,
+                body_text: Some(plain),
+                body_html: html.as_deref(),
+                date: body.time,
+                is_read: !summary.unread,
+                is_starred: false,
+                has_attachments: false,
+                calendar_invite: None,
+            })?;
+            store.set_message_server_id(message_id, &summary.id)?;
+            store.apply_rules(message_id)?;
+            report.fetched += 1;
+        }
+    }
+
+    Ok(report)
+}
+
+/// Send one message through a Proton account, encrypting through the sidecar.
+pub fn proton_send(
+    account: &Account,
+    password: Option<&str>,
+    program: &Path,
+    state: &Path,
+    to: &[String],
+    cc: &[String],
+    subject: &str,
+    body: &str,
+) -> Result<(), MailError> {
+    let mut sidecar = proton_session(program, state, account, password)?;
+    sidecar.send(to, cc, subject, body)
+}
+
 /// Create a mailbox on the server: IMAP `CREATE`, or a JMAP `Mailbox/set`.
 pub fn create_mailbox(
     account: &Account,

@@ -94,6 +94,8 @@ struct CheckInput {
     password: String,
     /// Set for JMAP accounts, where the address is the session URL rather than a host.
     jmap_url: Option<String>,
+    /// The provider preset id, so the check knows which transport to use.
+    provider: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -727,7 +729,7 @@ fn jmap_target_locked(store: &Store, message_id: i64) -> Option<(Account, String
     if account.kind != trpn_core::AccountKind::Jmap {
         return None;
     }
-    let email_id = store.message_jmap_id(message_id).ok()??;
+    let email_id = store.message_server_id(message_id).ok()??;
     Some((account, email_id))
 }
 
@@ -844,6 +846,7 @@ fn sent_mailbox(store: &Store, account_id: i64) -> Result<Option<String>, String
 fn deliver_message(
     store: &Arc<Mutex<Store>>,
     account: &Account,
+    app: &AppHandle,
     draft_id: Option<i64>,
     to: &[String],
     cc: &[String],
@@ -867,6 +870,20 @@ fn deliver_message(
 
     let delivered = match account.kind {
         trpn_core::AccountKind::Jmap => trpn_transport::jmap_send(account, credential, &outgoing),
+        trpn_core::AccountKind::ProtonApi => {
+            let (program, session) = proton_paths(&app)?;
+            let password = stored_password(account.id)?;
+            trpn_transport::proton_send(
+                account,
+                password.as_deref(),
+                &program,
+                &session,
+                outgoing.to,
+                outgoing.cc,
+                outgoing.subject,
+                outgoing.body,
+            )
+        }
         _ => trpn_transport::send_message(account, credential, &built),
     };
     if let Err(error) = delivered {
@@ -1031,7 +1048,7 @@ fn spawn_account_sync(state: &AppState, app: &AppHandle, account: Account) {
     let store = Arc::clone(&state.store);
     let app = app.clone();
     std::thread::spawn(move || {
-        let outcome = sync_now(&AppState { store }, &account);
+        let outcome = sync_now(&AppState { store }, &account, &app);
         let payload = match outcome {
             Ok(report) => SyncEvent {
                 account_id: account.id,
@@ -1064,6 +1081,7 @@ fn start_send(input: SendInput, app: AppHandle, state: State<'_, AppState>) -> R
         let outcome = deliver_message(
             &store,
             &account,
+            &app,
             input.draft_id,
             &input.to,
             &input.cc,
@@ -1084,7 +1102,29 @@ fn start_send(input: SendInput, app: AppHandle, state: State<'_, AppState>) -> R
 #[tauri::command]
 fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
     std::thread::spawn(move || {
-        let outcome = match input.jmap_url.as_deref() {
+        let outcome = match input.provider.as_deref() {
+        Some("proton") => {
+            let (program, session) = match proton_paths(&app) {
+                Ok(paths) => paths,
+                Err(error) => {
+                    let _ = app.emit(
+                        CHECK_EVENT,
+                        CheckEvent {
+                            mailboxes: None,
+                            error: Some(error),
+                        },
+                    );
+                    return Ok(());
+                }
+            };
+            trpn_transport::check_proton_login(
+                &program,
+                &session,
+                &input.username,
+                &input.password,
+            )
+        }
+        _ => match input.jmap_url.as_deref() {
             Some(url) => trpn_transport::check_jmap_login(
                 &Account {
                     id: 0,
@@ -1109,7 +1149,8 @@ fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
                 &input.username,
                 trpn_transport::Credential::Password(&input.password),
             ),
-        };
+        },
+    };
         let payload = match outcome {
             Ok(count) => CheckEvent {
                 mailboxes: Some(count),
@@ -2138,7 +2179,11 @@ fn build_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Fetch one account into the store with its stored credential.
-fn sync_now(state: &AppState, account: &Account) -> Result<trpn_transport::SyncReport, String> {
+fn sync_now(
+    state: &AppState,
+    account: &Account,
+    app: &AppHandle,
+) -> Result<trpn_transport::SyncReport, String> {
     let secret = account_secret(state, account)?
         .ok_or_else(|| format!("no sign-in stored for {}", account.email))?;
     let lock = account_lock(account.id)?;
@@ -2147,6 +2192,17 @@ fn sync_now(state: &AppState, account: &Account) -> Result<trpn_transport::SyncR
     let outcome = match account.kind {
         trpn_core::AccountKind::Jmap => {
             trpn_transport::sync_jmap_account(&store, account, secret.credential())
+        }
+        trpn_core::AccountKind::ProtonApi => {
+            let (program, session) = proton_paths(&app)?;
+            let password = stored_password(account.id)?;
+            trpn_transport::sync_proton_account(
+                &store,
+                account,
+                password.as_deref(),
+                &program,
+                &session,
+            )
         }
         _ => trpn_transport::sync_account(&store, account, secret.credential()),
     };
@@ -2267,7 +2323,7 @@ fn spawn_idle_supervisor(app: AppHandle, store: Arc<Mutex<Store>>) {
                     )
                     .unwrap_or(false);
                     if changed {
-                        match sync_now(&state, &account) {
+                        match sync_now(&state, &account, &handle) {
                             Ok(report) => {
                                 if report.fetched > 0 && notifications_enabled(&state) {
                                     let plural = if report.fetched == 1 { "" } else { "s" };
@@ -2736,6 +2792,20 @@ fn set_message_tag(
         }
     }
     Ok(())
+}
+
+/// The Proton sidecar binary and the file holding its session.
+fn proton_paths(app: &AppHandle) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let program = trpn_transport::proton_sidecar::locate().ok_or_else(|| {
+        format!(
+            "the Proton helper ({}) is not installed next to the app; set {} to its path",
+            trpn_transport::proton_sidecar::SIDECAR_NAME,
+            trpn_transport::proton_sidecar::SIDECAR_ENV
+        )
+    })?;
+    let dir = app.path().app_data_dir().map_err(err)?;
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    Ok((program, dir.join("proton.json")))
 }
 
 /// Where the database lives: `TRPN_DATA_DIR` when set, `data` beside the executable when a

@@ -408,11 +408,15 @@ func (s *sidecar) read(ctx context.Context, messageID string) (any, error) {
 			"size": attachment.Size,
 		})
 	}
+	to := make([]string, 0, len(full.ToList))
+	for _, address := range full.ToList {
+		to = append(to, address.Address)
+	}
 	return map[string]any{
 		"id":          full.ID,
 		"subject":     full.Subject,
 		"from":        full.Sender.Address,
-		"to":          full.ToList,
+		"to":          to,
 		"time":        full.Time,
 		"mimeType":    string(full.MIMEType),
 		"body":        string(body),

@@ -84,6 +84,8 @@ export interface CheckInput {
   password: string;
   /** Set for JMAP accounts, where the address is the session URL rather than a host. */
   jmapUrl?: string | null;
+  /** Provider preset id, so the check knows which transport to use. */
+  provider?: string | null;
 }
 
 export interface CheckResultEvent {

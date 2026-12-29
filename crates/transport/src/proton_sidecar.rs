@@ -1,0 +1,285 @@
+//! Client for the Proton sidecar in `sidecars/proton`.
+//!
+//! Proton's API needs SRP sign-in and OpenPGP for every read and write. That stack is Go, so the
+//! sidecar owns it and this module speaks its line protocol: one JSON request per line in, one JSON
+//! response per line out, answered in order.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::MailError;
+
+/// Environment variable naming the sidecar binary, for a development build.
+pub const SIDECAR_ENV: &str = "TRPN_PROTON_SIDECAR";
+/// Name looked up next to the application binary.
+pub const SIDECAR_NAME: &str = "proton-sidecar";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mailbox {
+    pub id: String,
+    pub name: String,
+    /// `system` for Proton's own folders, `folder` for the user's.
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub time: i64,
+    #[serde(default)]
+    pub unread: bool,
+    #[serde(default)]
+    pub labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Body {
+    pub id: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub time: i64,
+    /// `text/plain` or `text/html`, as the message carried it.
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+/// A running sidecar process.
+pub struct Sidecar {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: i64,
+}
+
+/// Where the sidecar binary lives: the environment variable when set, else beside this executable.
+pub fn locate() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os(SIDECAR_ENV).filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))?
+        .join(SIDECAR_NAME);
+    beside.is_file().then_some(beside)
+}
+
+impl Sidecar {
+    /// Start the sidecar, keeping its session in `state`.
+    pub fn start(program: &Path, state: &Path) -> Result<Self, MailError> {
+        let mut child = Command::new(program)
+            .arg("--state")
+            .arg(state)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| {
+                MailError::Config(format!(
+                    "the Proton sidecar could not be started ({}): {error}",
+                    program.display()
+                ))
+            })?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| MailError::Config("the Proton sidecar has no input pipe".to_string()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| MailError::Config("the Proton sidecar has no output pipe".to_string()))?;
+        Ok(Sidecar {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            next_id: 0,
+        })
+    }
+
+    /// Send one command and read its answer.
+    fn call(&mut self, mut request: Value) -> Result<Value, MailError> {
+        self.next_id += 1;
+        let id = self.next_id;
+        request["id"] = json!(id);
+        let line = request.to_string();
+        self.stdin
+            .write_all(line.as_bytes())
+            .and_then(|_| self.stdin.write_all(b"\n"))
+            .and_then(|_| self.stdin.flush())
+            .map_err(|error| MailError::Config(format!("the Proton sidecar stopped reading: {error}")))?;
+
+        let mut answer = String::new();
+        let read = self
+            .stdout
+            .read_line(&mut answer)
+            .map_err(|error| MailError::Config(format!("the Proton sidecar stopped answering: {error}")))?;
+        if read == 0 {
+            return Err(MailError::Config(
+                "the Proton sidecar exited before it answered".to_string(),
+            ));
+        }
+        let parsed: Value = serde_json::from_str(answer.trim()).map_err(|error| {
+            MailError::Config(format!("the Proton sidecar sent an unreadable answer: {error}"))
+        })?;
+        if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+            let message = parsed
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("the Proton sidecar reported a failure");
+            return Err(MailError::Config(message.to_string()));
+        }
+        Ok(parsed.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    pub fn selftest(&mut self) -> Result<(), MailError> {
+        self.call(json!({ "command": "selftest" }))?;
+        Ok(())
+    }
+
+    /// Sign in and unlock the account keys; only needed the first time.
+    pub fn login(&mut self, username: &str, password: &str) -> Result<(), MailError> {
+        self.call(json!({
+            "command": "login",
+            "username": username,
+            "password": password,
+        }))?;
+        Ok(())
+    }
+
+    /// Reconnect from the stored refresh token.
+    pub fn resume(&mut self) -> Result<(), MailError> {
+        self.call(json!({ "command": "resume" }))?;
+        Ok(())
+    }
+
+    pub fn mailboxes(&mut self) -> Result<Vec<Mailbox>, MailError> {
+        let result = self.call(json!({ "command": "mailboxes" }))?;
+        serde_json::from_value(result)
+            .map_err(|error| MailError::Config(format!("unexpected mailbox list: {error}")))
+    }
+
+    pub fn messages(&mut self, mailbox: &str, limit: usize) -> Result<Vec<Message>, MailError> {
+        let result = self.call(json!({
+            "command": "messages",
+            "mailbox": mailbox,
+            "limit": limit,
+        }))?;
+        serde_json::from_value(result)
+            .map_err(|error| MailError::Config(format!("unexpected message list: {error}")))
+    }
+
+    pub fn read(&mut self, message_id: &str) -> Result<Body, MailError> {
+        let result = self.call(json!({
+            "command": "read",
+            "messageId": message_id,
+        }))?;
+        serde_json::from_value(result)
+            .map_err(|error| MailError::Config(format!("unexpected message body: {error}")))
+    }
+
+    pub fn send(
+        &mut self,
+        to: &[String],
+        cc: &[String],
+        subject: &str,
+        body: &str,
+    ) -> Result<(), MailError> {
+        self.call(json!({
+            "command": "send",
+            "to": to,
+            "cc": cc,
+            "subject": subject,
+            "body": body,
+        }))?;
+        Ok(())
+    }
+}
+
+impl Drop for Sidecar {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mailboxes_parse_from_the_sidecar_shape() {
+        let raw = serde_json::json!([
+            { "id": "mb1", "name": "Inbox", "type": "system" },
+            { "id": "mb2", "name": "Receipts", "type": "folder", "color": "#3b82f6" }
+        ]);
+        let boxes: Vec<Mailbox> = serde_json::from_value(raw).unwrap();
+        assert_eq!(boxes.len(), 2);
+        assert_eq!(boxes[0].kind, "system");
+        assert_eq!(boxes[1].color.as_deref(), Some("#3b82f6"));
+    }
+
+    #[test]
+    fn messages_parse_from_the_sidecar_shape() {
+        let raw = serde_json::json!([
+            {
+                "id": "m1",
+                "subject": "Quarterly planning",
+                "from": "ada@proton.me",
+                "to": ["me@proton.me"],
+                "time": 1798450200,
+                "unread": true,
+                "labels": ["mb1"]
+            }
+        ]);
+        let messages: Vec<Message> = serde_json::from_value(raw).unwrap();
+        assert_eq!(messages[0].subject, "Quarterly planning");
+        assert!(messages[0].unread);
+        assert_eq!(messages[0].to, vec!["me@proton.me".to_string()]);
+    }
+
+    #[test]
+    fn bodies_parse_from_the_sidecar_shape() {
+        let raw = serde_json::json!({
+            "id": "m1",
+            "subject": "Quarterly planning",
+            "from": "ada@proton.me",
+            "to": ["me@proton.me"],
+            "time": 1798450200,
+            "mimeType": "text/plain",
+            "body": "Line one\nLine two",
+            "attachments": []
+        });
+        let body: Body = serde_json::from_value(raw).unwrap();
+        assert_eq!(body.mime_type, "text/plain");
+        assert_eq!(body.body, "Line one\nLine two");
+    }
+
+    #[test]
+    fn a_failed_answer_becomes_an_error() {
+        let parsed: Value = serde_json::from_str(r#"{"id":1,"ok":false,"error":"not signed in"}"#).unwrap();
+        assert_eq!(parsed.get("ok").and_then(Value::as_bool), Some(false));
+        assert_eq!(parsed.get("error").and_then(Value::as_str), Some("not signed in"));
+    }
+}
