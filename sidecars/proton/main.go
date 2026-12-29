@@ -47,6 +47,11 @@ type request struct {
 	CC        []string `json:"cc,omitempty"`
 	Subject   string   `json:"subject,omitempty"`
 	Body      string   `json:"body,omitempty"`
+	TwoFactor string   `json:"twoFactor,omitempty"`
+	Read      *bool    `json:"read,omitempty"`
+	Starred   *bool    `json:"starred,omitempty"`
+	MoveFrom  string   `json:"moveFrom,omitempty"`
+	MoveTo    string   `json:"moveTo,omitempty"`
 }
 
 type response struct {
@@ -137,7 +142,7 @@ func (s *sidecar) handle(req request) (any, error) {
 	case "selftest":
 		return selftest()
 	case "login":
-		return s.login(ctx, req.Username, req.Password)
+		return s.login(ctx, req.Username, req.Password, req.TwoFactor)
 	case "resume":
 		return s.resume(ctx)
 	case "mailboxes":
@@ -148,6 +153,12 @@ func (s *sidecar) handle(req request) (any, error) {
 		return s.read(ctx, req.MessageID)
 	case "send":
 		return s.send(ctx, req)
+	case "flags":
+		return s.flags(ctx, req)
+	case "move":
+		return s.move(ctx, req)
+	case "delete":
+		return s.delete(ctx, req.MessageID)
 	default:
 		return nil, fmt.Errorf("unknown command %q", req.Command)
 	}
@@ -189,7 +200,7 @@ func selftest() (any, error) {
 }
 
 // login signs in, unlocks the address keys, and remembers the session.
-func (s *sidecar) login(ctx context.Context, username, password string) (any, error) {
+func (s *sidecar) login(ctx context.Context, username, password, twoFactor string) (any, error) {
 	if username == "" || password == "" {
 		return nil, errors.New("login needs a username and a password")
 	}
@@ -199,6 +210,15 @@ func (s *sidecar) login(ctx context.Context, username, password string) (any, er
 	}
 	s.client = client
 	s.auth = auth
+	if auth.TwoFA.Enabled&proton.HasTOTP != 0 {
+		if twoFactor == "" {
+			return nil, errors.New(
+				"this account uses two-factor sign-in; sign in again with the six-digit code")
+		}
+		if err := client.Auth2FA(ctx, proton.Auth2FAReq{TwoFactorCode: twoFactor}); err != nil {
+			return nil, fmt.Errorf("the two-factor code was refused: %w", err)
+		}
+	}
 	if err := s.unlock(ctx, []byte(password)); err != nil {
 		return nil, err
 	}
@@ -422,6 +442,94 @@ func (s *sidecar) read(ctx context.Context, messageID string) (any, error) {
 		"body":        string(body),
 		"attachments": attachments,
 	}, nil
+}
+
+// labelID finds a mailbox by its name.
+func (s *sidecar) labelID(ctx context.Context, name string) (string, error) {
+	labels, err := s.client.GetLabels(ctx, proton.LabelTypeFolder, proton.LabelTypeSystem)
+	if err != nil {
+		return "", fmt.Errorf("reading mailboxes: %w", err)
+	}
+	for _, label := range labels {
+		if strings.EqualFold(label.Name, name) {
+			return label.ID, nil
+		}
+	}
+	return "", fmt.Errorf("no mailbox named %q", name)
+}
+
+// flags marks a message read, unread, starred or unstarred.
+func (s *sidecar) flags(ctx context.Context, req request) (any, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	if req.MessageID == "" {
+		return nil, errors.New("flags needs a messageId")
+	}
+	if req.Read != nil {
+		if *req.Read {
+			if err := s.client.MarkMessagesRead(ctx, req.MessageID); err != nil {
+				return nil, fmt.Errorf("marking the message read: %w", err)
+			}
+		} else if err := s.client.MarkMessagesUnread(ctx, req.MessageID); err != nil {
+			return nil, fmt.Errorf("marking the message unread: %w", err)
+		}
+	}
+	if req.Starred != nil {
+		starred, err := s.labelID(ctx, "Starred")
+		if err != nil {
+			return nil, err
+		}
+		if *req.Starred {
+			err = s.client.LabelMessages(ctx, []string{req.MessageID}, starred)
+		} else {
+			err = s.client.UnlabelMessages(ctx, []string{req.MessageID}, starred)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("changing the star: %w", err)
+		}
+	}
+	return map[string]any{"id": req.MessageID}, nil
+}
+
+// move relabels a message from one mailbox to another, which is how Proton moves mail.
+func (s *sidecar) move(ctx context.Context, req request) (any, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	if req.MessageID == "" || req.MoveTo == "" {
+		return nil, errors.New("move needs a messageId and moveTo")
+	}
+	target, err := s.labelID(ctx, req.MoveTo)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.client.LabelMessages(ctx, []string{req.MessageID}, target); err != nil {
+		return nil, fmt.Errorf("moving the message: %w", err)
+	}
+	if req.MoveFrom != "" {
+		source, err := s.labelID(ctx, req.MoveFrom)
+		if err == nil && source != target {
+			if err := s.client.UnlabelMessages(ctx, []string{req.MessageID}, source); err != nil {
+				return nil, fmt.Errorf("leaving the old mailbox: %w", err)
+			}
+		}
+	}
+	return map[string]any{"id": req.MessageID}, nil
+}
+
+// delete removes a message.
+func (s *sidecar) delete(ctx context.Context, messageID string) (any, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	if messageID == "" {
+		return nil, errors.New("delete needs a messageId")
+	}
+	if err := s.client.DeleteMessage(ctx, messageID); err != nil {
+		return nil, fmt.Errorf("deleting the message: %w", err)
+	}
+	return map[string]any{"id": messageID}, nil
 }
 
 // send creates a draft from the composed fields, packages it for every recipient, and submits it.
