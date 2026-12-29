@@ -249,7 +249,7 @@ const tauriBackend: Backend = {
   appInfo: () => invoke<AppInfo>('app_info'),
   listProviders: () => invoke<ProviderPreset[]>('list_providers'),
   listAccounts: () => invoke<Account[]>('list_accounts'),
-  addAccount: (input) => invoke<Account>('add_account', { ...input }),
+  addAccount: (input) => invoke<Account>('add_account', { input }),
   deleteAccount: (id) => invoke<void>('delete_account', { id }),
   setAccountPassword: (accountId, password) =>
     invoke<void>('set_account_password', { accountId, password }),

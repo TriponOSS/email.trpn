@@ -243,7 +243,23 @@ fn snippet_of(body: &str) -> String {
 }
 
 fn imap_err<E: std::fmt::Display>(err: E) -> MailError {
-    MailError::Imap(err.to_string())
+    let text = err.to_string();
+    let lower = text.to_lowercase();
+    let refused = lower.contains("authenticationfailed")
+        || lower.contains("authentication failed")
+        || lower.contains("invalid credentials")
+        || lower.contains("login failed");
+    if refused {
+        // Servers answer a rejected login with the same words whatever the cause, so name the
+        // usual ones.
+        return MailError::Imap(format!(
+            "{text} — with two-factor sign-in on, most providers (Zoho, Gmail, iCloud, Yahoo, Fastmail) \
+             reject the account password and need an app-specific password; some also need IMAP turned \
+             on in their web settings, and a custom-domain account may need the host of its data centre \
+             (for example imap.zoho.eu)."
+        ));
+    }
+    MailError::Imap(text)
 }
 
 type Session = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
