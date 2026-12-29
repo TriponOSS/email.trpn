@@ -25,8 +25,23 @@ jobs:
             bundles: nsis,msi
           - os: macos-latest
             bundles: app,dmg
+    env:
+      # The updater needs a key pair: the private key signs the bundles, the public key is
+      # compiled into the app so it can verify them. Both are operator secrets.
+      HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_UPDATER_PUBKEY != '' }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Configure signed in-app updates
+        if: env.HAS_UPDATER_KEY == 'true'
+        env:
+          PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+        shell: bash
+        run: |
+          jq --arg key "$PUBKEY" \
+            '.plugins.updater.pubkey = $key | .bundle.createUpdaterArtifacts = true' \
+            apps/desktop/src-tauri/tauri.conf.json > tauri.conf.tmp
+          mv tauri.conf.tmp apps/desktop/src-tauri/tauri.conf.json
 
       - name: Install Linux system dependencies
         if: matrix.os == 'ubuntu-22.04'

@@ -121,7 +121,7 @@ updating silently.
 | **M2** Power mail | OAuth2 for Google/Microsoft, IDLE push, conversation UI, FTS search UI | 🔄 code complete: PKCE sign-in with keyring tokens, XOAUTH2, IDLE supervisor, conversations, full-text search — not yet run against a live account |
 | **M3** Calendar & notes | CalDAV sync, ICS import/export, invites from mail, reminders | 🔄 discovery, pull, push, ICS read/write, invite import, event editor; reminders show in the agenda and as OS notifications |
 | **M4** Proton | Free-plan adapter through Proton's open-source crypto libraries | planned |
-| **M5** Packaging | Signed AppImage/deb/rpm, Windows and macOS bundles, auto-update | 🔄 deb bundle in CI, tag-driven release workflow for Linux/Windows/macOS written and never run; signing secrets and the updater key are the operator's step |
+| **M5** Packaging | Signed AppImage/deb/rpm, Windows and macOS bundles, auto-update | 🔄 the deb builds on every push; the tag-driven release workflow builds deb/rpm/AppImage/nsis/msi/dmg into a draft release and has never run. Set `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_UPDATER_PUBKEY` and it also signs the updater manifest; Apple and Windows signing secrets are optional |
 | **M6** Power features | Command palette, tray + OS notifications, mbox/eml import, saved searches, per-account schedules | ✅ palette, tray, notifications, mbox/`.eml` import, saved searches and per-account schedules |
 | **M7** Ecosystem | CardDAV contacts, JMAP provider, plugin hooks, localisation, accessibility pass, portable mode | 🔄 CardDAV contacts, event hooks (see below), an accessibility pass and portable mode (`TRPN_DATA_DIR`, or a `portable.txt` marker beside the binary) landed; JMAP and localisation planned |
 
