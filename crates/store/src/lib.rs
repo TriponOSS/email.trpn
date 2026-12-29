@@ -8,9 +8,11 @@ use trpn_core::{
 
 mod calendar;
 mod dav_contacts;
+mod folders;
 mod people;
 mod rules;
 mod settings;
+mod tags;
 
 pub use calendar::StoredEvent;
 pub use dav_contacts::{AddressBookSource, StoredContact};
@@ -288,6 +290,22 @@ ALTER TABLE messages ADD COLUMN jmap_id TEXT;
 CREATE INDEX idx_messages_jmap ON messages(folder_id, jmap_id);
 "#;
 
+const MIGRATION_006: &str = r#"
+CREATE TABLE tags (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    color TEXT NOT NULL DEFAULT '#3b82f6'
+);
+
+CREATE TABLE message_tags (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (message_id, tag_id)
+);
+
+CREATE INDEX idx_message_tags_tag ON message_tags(tag_id, message_id);
+"#;
+
 pub use settings::OutboxItem;
 
 /// Row payload for inserting attachment metadata discovered while parsing a message.
@@ -380,6 +398,10 @@ impl Store {
         if version < 5 {
             self.conn.execute_batch(MIGRATION_005)?;
             self.conn.pragma_update(None, "user_version", 5)?;
+        }
+        if version < 6 {
+            self.conn.execute_batch(MIGRATION_006)?;
+            self.conn.pragma_update(None, "user_version", 6)?;
         }
         Ok(())
     }

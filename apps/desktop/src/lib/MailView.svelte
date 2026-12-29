@@ -18,7 +18,8 @@
     MailSort,
     MessageBody,
     MessageSummary,
-    SavedSearch
+    SavedSearch,
+    Tag
   } from './types';
   import { avatarTint, formatFullDate, formatTime, initials } from './format';
   import { sidemenu, type SideMenu, type SideMenuItem } from './sidemenu.svelte';
@@ -62,6 +63,128 @@
   let savedSearches = $state<SavedSearch[]>([]);
   let saveName = $state<string | null>(null);
   let saveError = $state<string | null>(null);
+  let tags = $state<Tag[]>([]);
+  let rowTags = $state<Record<number, Tag[]>>({});
+  let selectedTags = $state<Tag[]>([]);
+  let tagMenuOpen = $state(false);
+  let tagFilter = $state<Tag | null>(null);
+  let folderDraft = $state<{
+    mode: 'create' | 'rename' | 'delete';
+    id: number | null;
+    name: string;
+  } | null>(null);
+  let folderError = $state<string | null>(null);
+  let folderBusy = $state(false);
+
+  async function loadTags() {
+    if (browserPreview) return;
+    try {
+      tags = await backend.listTags();
+    } catch (err) {
+      error = errorText(err);
+    }
+  }
+
+  async function loadSelectedTags() {
+    const current = selected;
+    if (!current || browserPreview) {
+      selectedTags = [];
+      return;
+    }
+    try {
+      selectedTags = await backend.messageTags(current.id);
+    } catch {
+      selectedTags = [];
+    }
+  }
+
+  async function toggleTag(tag: Tag, on: boolean) {
+    const current = selected;
+    if (!current) return;
+    try {
+      await backend.setMessageTag(current.id, tag.id, on);
+      selectedTags = on
+        ? [...selectedTags.filter((entry) => entry.id !== tag.id), tag]
+        : selectedTags.filter((entry) => entry.id !== tag.id);
+      rowTags = { ...rowTags, [current.id]: selectedTags };
+      if (tagFilter && tagFilter.id === tag.id && !on) {
+        await filterByTag(tag);
+      }
+    } catch (err) {
+      error = errorText(err);
+    }
+  }
+
+  async function filterByTag(tag: Tag) {
+    tagFilter = tag;
+    selectedId = null;
+    selected = null;
+    selectedTags = [];
+    searching = false;
+    query = '';
+    try {
+      messages = await backend.messagesWithTag(tag.id);
+    } catch (err) {
+      error = errorText(err);
+    }
+  }
+
+  async function submitFolderDraft() {
+    const draft = folderDraft;
+    if (!draft || folderBusy) return;
+    folderBusy = true;
+    folderError = null;
+    try {
+      if (draft.mode === 'create') {
+        const accountId = scope === 'all' ? accounts[0]?.id : scope;
+        if (accountId == null) {
+          folderError = 'Add an account before creating folders.';
+          return;
+        }
+        await backend.createFolder(accountId, draft.name);
+      } else if (draft.mode === 'rename' && draft.id !== null) {
+        await backend.renameFolder(draft.id, draft.name);
+      } else if (draft.mode === 'delete' && draft.id !== null) {
+        await backend.deleteFolder(draft.id);
+        if (activeFolderId === draft.id) activeFolderId = null;
+      }
+      folderDraft = null;
+      await refreshFolders();
+    } catch (err) {
+      folderError = errorText(err);
+    } finally {
+      folderBusy = false;
+    }
+  }
+
+  // Tag dots for the rows currently on screen, in one call.
+  $effect(() => {
+    const ids = shown.map((message) => message.id);
+    if (ids.length === 0 || browserPreview) {
+      rowTags = {};
+      return;
+    }
+    void (async () => {
+      try {
+        const decorated = await backend.tagsForMessages(ids);
+        const next: Record<number, Tag[]> = {};
+        for (const entry of decorated) next[entry.messageId] = entry.tags;
+        rowTags = next;
+      } catch {
+        // Decoration only; a failure here must not disturb the list.
+      }
+    })();
+  });
+  // Keep the tag menu in step with the message it acts on.
+  $effect(() => {
+    if (selectedId === null) {
+      selectedTags = [];
+      tagMenuOpen = false;
+      return;
+    }
+    void loadSelectedTags();
+  });
+
   let searchHits = $state<MessageSummary[]>([]);
   let searching = $state(false);
   let loading = $state(true);
@@ -478,6 +601,7 @@
 
   onMount(() => {
     void loadSavedSearches();
+    void loadTags();
     if (browserPreview || session.syncedOnLaunch) return;
     session.syncedOnLaunch = true;
     void syncNow();
@@ -573,27 +697,50 @@
       }))
     ];
 
-    const folderSection =
-      folders.length > 0
-        ? [
-            {
-              label: 'Folders',
-              items: [
-                {
-                  id: 'folder-all',
-                  label: scope === 'all' ? 'Inbox + Archive' : 'All mail',
-                  active: activeFolderId === null
-                },
+    const folderSection = [
+      {
+        label: 'Folders',
+        items: [
+          {
+            id: 'folder-all',
+            label: scope === 'all' ? 'Inbox + Archive' : 'All mail',
+            active: activeFolderId === null
+          },
                 ...folders.map((folder) => ({
                   id: `folder-${folder.id}`,
                   label: folder.name,
                   badge: folder.unread > 0 ? folder.unread : undefined,
-                  active: folder.id === activeFolderId
-                }))
-              ]
-            }
-          ]
-        : [];
+                  active: folder.id === activeFolderId,
+                  onrename:
+                    folder.role === 'custom'
+                      ? () =>
+                          (folderDraft = {
+                            mode: 'rename',
+                            id: folder.id,
+                            name: folder.name
+                          })
+                      : undefined,
+                  onremove:
+                    folder.role === 'custom'
+                      ? () =>
+                          (folderDraft = {
+                            mode: 'delete',
+                            id: folder.id,
+                            name: folder.name
+                          })
+                      : undefined
+                })),
+          { id: 'new-folder', label: 'New folder', icon: 'plus' }
+        ]
+      }
+    ];
+
+    const tagItems: SideMenuItem[] = tags.map((tag) => ({
+      id: `tag-${tag.id}`,
+      label: tag.name,
+      chip: tag.color,
+      active: tagFilter?.id === tag.id
+    }));
 
     const savedItems: SideMenuItem[] = savedSearches.map((entry) => ({
       id: `search-${entry.id}`,
@@ -608,10 +755,21 @@
       sections: [
         { label: 'Inboxes', items: inboxes },
         ...folderSection,
+        ...(tagItems.length > 0 ? [{ label: 'Tags', items: tagItems }] : []),
         ...(savedItems.length > 0 ? [{ label: 'Saved searches', items: savedItems }] : [])
       ],
       footer: { label: 'Add account' },
       onselect: (id) => {
+        if (id === 'new-folder') {
+          folderError = null;
+          folderDraft = { mode: 'create', id: null, name: '' };
+          return;
+        }
+        if (id.startsWith('tag-')) {
+          const tag = tags.find((entry) => `tag-${entry.id}` === id);
+          if (tag) void filterByTag(tag);
+          return;
+        }
         if (id.startsWith('search-')) {
           const entry = savedSearches.find((item) => `search-${item.id}` === id);
           if (entry) onSearchInput(entry.query);
@@ -620,6 +778,7 @@
         if (id === 'all') {
           scope = 'all';
           activeFolderId = null;
+          tagFilter = null;
           return;
         }
         if (id === 'folder-all') {
@@ -627,6 +786,7 @@
           return;
         }
         if (id.startsWith('folder-')) {
+          tagFilter = null;
           activeFolderId = Number(id.slice('folder-'.length));
           return;
         }
@@ -634,6 +794,7 @@
           const accountId = Number(id.slice('account-'.length));
           scope = accountId;
           activeFolderId = null;
+          tagFilter = null;
           onaccountchange(accountId);
         }
       },
@@ -1055,7 +1216,135 @@
         <Icon name="compose" size={15} />
         <span class="hidden sm:inline">Compose</span>
       </Button>
+      {#if selected}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onclick={() => (tagMenuOpen = !tagMenuOpen)}
+          aria-expanded={tagMenuOpen}
+          aria-label="Tags for this message"
+          title="Tags"
+        >
+          <Icon name="note" size={14} />
+        </Button>
+      {/if}
     </div>
+
+    {#if selectedTags.length > 0}
+      <div class="flex shrink-0 flex-wrap items-center gap-1.5 px-2.5 pt-2">
+        {#each selectedTags as tag (tag.id)}
+          <button
+            type="button"
+            class="flex items-center gap-1.5 rounded-md bg-muted/50 px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:text-foreground"
+            aria-label={`Remove tag ${tag.name}`}
+            title={`Remove tag ${tag.name}`}
+            onclick={() => void toggleTag(tag, false)}
+          >
+            <span class="size-1.5 rounded-full" style:background={tag.color}></span>
+            {tag.name}
+            <Icon name="close" size={10} />
+          </button>
+        {/each}
+      </div>
+    {/if}
+
+    {#if tagMenuOpen && selected}
+      <div
+        class="mx-2.5 mt-2 flex shrink-0 flex-col gap-0.5 rounded-lg border border-border/60 p-1"
+        role="listbox"
+        aria-label="Tags"
+      >
+        {#if tags.length === 0}
+          <p class="px-1.5 py-1 text-[11px] text-muted-foreground">
+            No tags yet. Create one in Settings, Tags.
+          </p>
+        {:else}
+          {#each tags as tag (tag.id)}
+            <button
+              type="button"
+              role="option"
+              aria-selected={selectedTags.some((entry) => entry.id === tag.id)}
+              class="flex items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12px] transition-colors hover:bg-accent/50"
+              onclick={() =>
+                void toggleTag(tag, !selectedTags.some((entry) => entry.id === tag.id))}
+            >
+              <span class="size-2.5 shrink-0 rounded-full" style:background={tag.color}></span>
+              <span class="min-w-0 flex-1 truncate">{tag.name}</span>
+              {#if selectedTags.some((entry) => entry.id === tag.id)}
+                <Icon name="check" size={12} />
+              {/if}
+            </button>
+          {/each}
+        {/if}
+      </div>
+    {/if}
+
+    {#if tagFilter}
+      <div class="flex shrink-0 items-center gap-2 border-t border-border/60 px-2.5 py-2">
+        <span class="size-2.5 shrink-0 rounded-full" style:background={tagFilter.color}></span>
+        <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+          Mail tagged {tagFilter.name}
+        </span>
+        <Button
+          variant="ghost"
+          size="sm"
+          onclick={() => {
+            tagFilter = null;
+            activeFolderId = null;
+            void refreshFolders();
+          }}
+        >
+          Clear
+        </Button>
+      </div>
+    {/if}
+
+    {#if folderDraft !== null}
+      <div class="flex shrink-0 flex-wrap items-center gap-2 border-t border-border/60 px-2.5 py-2">
+        {#if folderDraft.mode === 'delete'}
+          <span class="min-w-0 flex-1 text-xs text-muted-foreground">
+            Delete “{folderDraft.name}” and the mail cached in it?
+          </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            onclick={() => void submitFolderDraft()}
+            disabled={folderBusy}
+          >
+            Delete
+          </Button>
+        {:else}
+          <Input
+            value={folderDraft.name}
+            oninput={(e) =>
+              (folderDraft = folderDraft ? { ...folderDraft, name: e.currentTarget.value } : null)}
+            placeholder={folderDraft.mode === 'create' ? 'New folder name' : 'Folder name'}
+            aria-label={folderDraft.mode === 'create' ? 'New folder name' : 'Folder name'}
+            class="h-8 min-w-0 flex-1 text-xs"
+          />
+          <Button
+            size="sm"
+            onclick={() => void submitFolderDraft()}
+            disabled={folderBusy || !folderDraft.name.trim()}
+          >
+            Save
+          </Button>
+        {/if}
+        <Button
+          variant="ghost"
+          size="sm"
+          onclick={() => {
+            folderDraft = null;
+            folderError = null;
+          }}
+        >
+          Cancel
+        </Button>
+        {#if folderError}
+          <span class="min-w-0 text-[11px] text-destructive" role="alert">{folderError}</span>
+        {/if}
+      </div>
+    {/if}
 
     {#if saveName !== null}
       <div class="flex shrink-0 flex-wrap items-center gap-2 border-t border-border/60 px-2.5 py-2">
@@ -1161,6 +1450,16 @@
           >
             {#if !m.isRead}
               <span class="absolute top-4 left-1 size-1.5 rounded-full bg-primary" aria-hidden="true"></span>
+            {/if}
+            {#if rowTags[m.id]?.length}
+              <span
+                class="absolute right-2 bottom-2 flex items-center gap-1"
+                title={rowTags[m.id].map((tag) => tag.name).join(', ')}
+              >
+                {#each rowTags[m.id] as tag (tag.id)}
+                  <span class="size-1.5 rounded-full" style:background={tag.color}></span>
+                {/each}
+              </span>
             {/if}
             <div
               class="flex size-8 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"

@@ -44,7 +44,11 @@ quiet: no telemetry, no cloud account, no background uploads.
 - **Notes** as a card grid with a focused editor, pinned items, and local persistence.
 - **Calendar** month grid with an agenda in the sidebar and per-calendar colour legend.
 - **Settings** categorised in the sidebar: appearance, accounts, provider reference, about.
-- **Keyboard-first**: `Ctrl+1…4` for mail, calendar, notes, settings.
+- **Tags and folders**: coloured tags label mail, filter the list from the sidebar, and travel to
+  JMAP servers as custom keywords; folders can be created, renamed, and deleted from the sidebar and
+  the change is mirrored with IMAP `CREATE`/`RENAME`/`DELETE` or JMAP `Mailbox/set`.
+- **Keyboard-first**: `Ctrl+1…4` for mail, calendar, notes, settings, and `Ctrl/Cmd+K` for the
+  command palette.
 - Dark theme by default, light theme one click away, reduced-motion respected.
 
 ## Design language
@@ -85,6 +89,7 @@ apps/desktop/
 | Proton Mail (paid) | Bridge IMAP + SMTP | app password | catalogue ✅ · IMAP/SMTP sync written, unverified |
 | iCloud, Fastmail, Yahoo, Zoho, GMX, mailbox.org, Posteo | IMAP + SMTP | password / app password | catalogue ✅ · IMAP/SMTP sync written, unverified |
 | Any other server | IMAP + SMTP | password | catalogue ✅ · manual host entry and sync written, unverified |
+| JMAP servers (Fastmail, Cyrus, Stalwart, Apache James) | JMAP | password / app password | catalogue ✅ · session discovery, sync, flags, moves, deletes and submission written, unverified |
 
 > Proton free accounts have no IMAP/SMTP/POP3 access, so they can only be reached through Proton's
 > undocumented API (E2EE handled locally) or Proton Bridge on a paid plan. The unofficial path is
@@ -123,7 +128,7 @@ updating silently.
 | **M4** Proton | Free-plan adapter through Proton's open-source crypto libraries | planned |
 | **M5** Packaging | Signed AppImage/deb/rpm, Windows and macOS bundles, auto-update | 🔄 the deb builds on every push; the tag-driven release workflow builds deb/rpm/AppImage/nsis/msi/dmg into a draft release and has never run. Set `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_UPDATER_PUBKEY` and it also signs the updater manifest; Apple and Windows signing secrets are optional |
 | **M6** Power features | Command palette, tray + OS notifications, mbox/eml import, saved searches, per-account schedules | ✅ palette, tray, notifications, mbox/`.eml` import, saved searches and per-account schedules |
-| **M7** Ecosystem | CardDAV contacts, JMAP provider, plugin hooks, localisation, accessibility pass, portable mode | 🔄 CardDAV contacts, event hooks (see below), an accessibility pass and portable mode (`TRPN_DATA_DIR`, or a `portable.txt` marker beside the binary) landed; JMAP and localisation planned |
+| **M7** Ecosystem | CardDAV contacts, JMAP provider, plugin hooks, localisation, accessibility pass, portable mode | 🔄 CardDAV contacts, a JMAP provider, tags and folders, event hooks (see below), an accessibility pass and portable mode (`TRPN_DATA_DIR`, or a `portable.txt` marker beside the binary) landed; localisation planned |
 
 ## Hooks
 

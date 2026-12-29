@@ -169,6 +169,31 @@ pub struct DraftInput {
     pub body: String,
 }
 
+/// A coloured label a message can carry.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Tag {
+    pub id: i64,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TagInput {
+    pub id: Option<i64>,
+    pub name: String,
+    pub color: String,
+}
+
+/// The tags one message carries, so a list can decorate its rows in one call.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaggedMessage {
+    pub message_id: i64,
+    pub tags: Vec<Tag>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Note {

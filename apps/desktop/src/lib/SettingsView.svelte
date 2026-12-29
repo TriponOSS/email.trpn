@@ -24,7 +24,9 @@
     Contact,
     ContactInput,
     Signature,
-    SignatureInput
+    SignatureInput,
+    Tag,
+    TagInput
   } from './types';
   import { avatarTint, initials } from './format';
   import { sidemenu, type SideMenu } from './sidemenu.svelte';
@@ -57,13 +59,22 @@
     onaccountschange
   }: Props = $props();
 
-  type Category = 'appearance' | 'accounts' | 'rules' | 'contacts' | 'signatures' | 'sync' | 'about';
+  type Category =
+    | 'appearance'
+    | 'accounts'
+    | 'rules'
+    | 'contacts'
+    | 'tags'
+    | 'signatures'
+    | 'sync'
+    | 'about';
 
   const categories: Array<{ id: Category; label: string; icon: string }> = [
     { id: 'appearance', label: 'Appearance', icon: 'sun' },
     { id: 'accounts', label: 'Accounts', icon: 'mail' },
     { id: 'rules', label: 'Rules', icon: 'check' },
     { id: 'contacts', label: 'Contacts', icon: 'note' },
+    { id: 'tags', label: 'Tags', icon: 'star' },
     { id: 'signatures', label: 'Signatures', icon: 'compose' },
     { id: 'sync', label: 'Sync', icon: 'refresh' },
     { id: 'about', label: 'About', icon: 'shield' }
@@ -212,6 +223,60 @@
     try {
       const count = await backend.runRules();
       ruleResult = count === 1 ? '1 cached message matched.' : `${count} cached messages matched.`;
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  // Tags
+  const TAG_COLORS = [
+    '#3b82f6',
+    '#22c55e',
+    '#f59e0b',
+    '#ef4444',
+    '#a855f7',
+    '#14b8a6',
+    '#ec4899',
+    '#64748b'
+  ];
+  let tagList = $state<Tag[]>([]);
+  let tagDraft = $state<TagInput>({ id: null, name: '', color: TAG_COLORS[0] });
+  let tagError = $state<string | null>(null);
+  let tagBusy = $state(false);
+
+  async function loadTags() {
+    try {
+      tagList = await backend.listTags();
+    } catch (err) {
+      error = describe(err);
+    }
+  }
+
+  function editTag(tag: Tag) {
+    tagError = null;
+    tagDraft = { id: tag.id, name: tag.name, color: tag.color };
+  }
+
+  async function saveTagDraft() {
+    if (tagBusy) return;
+    tagBusy = true;
+    tagError = null;
+    try {
+      await backend.saveTag({ ...tagDraft, name: tagDraft.name.trim() });
+      tagDraft = { id: null, name: '', color: TAG_COLORS[0] };
+      await loadTags();
+    } catch (err) {
+      tagError = describe(err);
+    } finally {
+      tagBusy = false;
+    }
+  }
+
+  async function removeTag(id: number) {
+    try {
+      await backend.deleteTag(id);
+      if (tagDraft.id === id) tagDraft = { id: null, name: '', color: TAG_COLORS[0] };
+      await loadTags();
     } catch (err) {
       error = describe(err);
     }
@@ -783,6 +848,8 @@
       contactQuery = '';
       void loadContacts('');
       void loadBooks();
+    } else if (active === 'tags') {
+      void loadTags();
     } else if (active === 'signatures') {
       void loadSignatures();
     } else if (active === 'sync') {
@@ -1538,6 +1605,98 @@
                   onclick={() => void removeContact(contact.id)}
                   aria-label="Delete contact"
                   title="Delete contact"
+                >
+                  <Icon name="trash" size={14} />
+                </Button>
+              </div>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    </section>
+  {:else if category === 'tags'}
+    <section class="pt-1">
+      <div class="flex items-start gap-3">
+        <div class="min-w-0">
+          <h2 class="font-display text-base font-semibold tracking-tight">Tags</h2>
+          <p class="mt-1 text-xs text-muted-foreground">
+            Tags label mail with a colour and become a filter in the mail sidebar.
+          </p>
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          class="ml-auto shrink-0"
+          onclick={() => {
+            tagError = null;
+            tagDraft = { id: null, name: '', color: TAG_COLORS[0] };
+          }}
+        >
+          <Icon name="plus" size={14} /> New tag
+        </Button>
+      </div>
+
+      <div class="mt-3 flex flex-wrap items-center gap-2">
+        <Input
+          value={tagDraft.name}
+          oninput={(e) => (tagDraft = { ...tagDraft, name: e.currentTarget.value })}
+          placeholder="Tag name"
+          aria-label="Tag name"
+          class="h-8 w-40 text-xs"
+        />
+        <span class="flex items-center gap-1">
+          {#each TAG_COLORS as color (color)}
+            <button
+              type="button"
+              class={cn(
+                'size-5 rounded-full ring-offset-2 ring-offset-background transition-shadow',
+                tagDraft.color === color && 'ring-2 ring-ring/70'
+              )}
+              style:background={color}
+              aria-label={`Use colour ${color}`}
+              aria-pressed={tagDraft.color === color}
+              onclick={() => (tagDraft = { ...tagDraft, color })}
+            ></button>
+          {/each}
+        </span>
+        <Button
+          size="sm"
+          onclick={() => void saveTagDraft()}
+          disabled={tagBusy || !tagDraft.name.trim()}
+        >
+          {tagDraft.id === null ? 'Create' : 'Save'}
+        </Button>
+        {#if tagDraft.id !== null}
+          <Button
+            variant="ghost"
+            size="sm"
+            onclick={() => (tagDraft = { id: null, name: '', color: TAG_COLORS[0] })}
+          >
+            Cancel
+          </Button>
+        {/if}
+        {#if tagError}
+          <span class="min-w-0 text-[11px] text-destructive" role="alert">{tagError}</span>
+        {/if}
+      </div>
+
+      <div class="mt-3 divide-y divide-border/50">
+        {#if tagList.length === 0}
+          <p class="py-6 text-center text-xs text-muted-foreground">No tags yet.</p>
+        {:else}
+          {#each tagList as tag (tag.id)}
+            <div class="flex items-center gap-3 py-3">
+              <span class="size-2.5 shrink-0 rounded-full" style:background={tag.color}></span>
+              <span class="min-w-0 flex-1 truncate text-[13px] font-medium">{tag.name}</span>
+              <div class="flex shrink-0 items-center gap-1">
+                <Button variant="ghost" size="sm" onclick={() => editTag(tag)}>Edit</Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  class="hover:text-destructive"
+                  onclick={() => void removeTag(tag.id)}
+                  aria-label={`Delete tag ${tag.name}`}
+                  title={`Delete tag ${tag.name}`}
                 >
                   <Icon name="trash" size={14} />
                 </Button>

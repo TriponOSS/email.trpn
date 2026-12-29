@@ -8,7 +8,7 @@ use trpn_core::{
     provider_by_id, provider_presets, Account, AddressBookInfo, AppInfo, CalendarEvent,
     CalendarEventInput, CalendarInfo, CalendarSource, Contact, ContactInput, DraftInput, Folder,
     FolderRole, MessageBody, MessageSummary, Note, NoteInput, ProviderPreset, Rule, RuleInput,
-    Signature, SignatureInput,
+    Signature, SignatureInput, Tag, TagInput, TaggedMessage,
 };
 use trpn_store::Store;
 
@@ -2518,6 +2518,226 @@ fn start_calendar_sync_all(state: &AppState, app: &AppHandle) -> Result<Vec<i64>
     Ok(queued)
 }
 
+/// A folder change to mirror on the server.
+enum FolderChange {
+    Create(String),
+    Rename { from: String, to: String },
+    Delete { name: String },
+}
+
+/// Push a folder change in the background; the local change stands either way.
+fn push_folder_change(state: &AppState, app: &AppHandle, account: Account, change: FolderChange) {
+    if account.kind == trpn_core::AccountKind::ProtonApi {
+        return;
+    }
+    let state = AppState {
+        store: Arc::clone(&state.store),
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let Ok(Some(secret)) = account_secret(&state, &account) else {
+            return;
+        };
+        let outcome = match &change {
+            FolderChange::Create(name) => {
+                trpn_transport::create_mailbox(&account, secret.credential(), name)
+            }
+            FolderChange::Rename { from, to } => {
+                trpn_transport::rename_mailbox(&account, secret.credential(), from, to)
+            }
+            FolderChange::Delete { name } => {
+                trpn_transport::delete_mailbox(&account, secret.credential(), name)
+            }
+        };
+        if let Err(error) = outcome {
+            let _ = app.emit(
+                SYNC_EVENT,
+                SyncEvent {
+                    account_id: Some(account.id),
+                    report: None,
+                    error: Some(error.to_string()),
+                },
+            );
+        }
+    });
+}
+
+#[tauri::command]
+fn create_folder(
+    account_id: i64,
+    name: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Folder, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("a folder needs a name".to_string());
+    }
+    let (folder, account) = {
+        let store = state.store.lock().map_err(err)?;
+        let account = store
+            .account(account_id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown account {account_id}"))?;
+        let folder = store
+            .add_folder(account_id, &name, &FolderRole::Custom)
+            .map_err(err)?;
+        store.set_folder_imap_name(folder.id, &name).map_err(err)?;
+        (folder, account)
+    };
+    push_folder_change(state.inner(), &app, account, FolderChange::Create(name));
+    Ok(folder)
+}
+
+#[tauri::command]
+fn rename_folder(
+    folder_id: i64,
+    name: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("a folder needs a name".to_string());
+    }
+    let (account, server_name) = {
+        let store = state.store.lock().map_err(err)?;
+        let folder = store
+            .folder(folder_id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown folder {folder_id}"))?;
+        let account = store
+            .account(folder.account_id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown account {}", folder.account_id))?;
+        let server_name = store
+            .folder_imap_name(folder_id)
+            .map_err(err)?
+            .unwrap_or_else(|| folder.name.clone());
+        store.rename_folder(folder_id, &name).map_err(err)?;
+        (account, server_name)
+    };
+    push_folder_change(
+        state.inner(),
+        &app,
+        account,
+        FolderChange::Rename {
+            from: server_name,
+            to: name,
+        },
+    );
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_folder(folder_id: i64, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let (account, server_name) = {
+        let store = state.store.lock().map_err(err)?;
+        let folder = store
+            .folder(folder_id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown folder {folder_id}"))?;
+        let account = store
+            .account(folder.account_id)
+            .map_err(err)?
+            .ok_or_else(|| format!("unknown account {}", folder.account_id))?;
+        let server_name = store
+            .folder_imap_name(folder_id)
+            .map_err(err)?
+            .unwrap_or_else(|| folder.name.clone());
+        store.delete_folder(folder_id).map_err(err)?;
+        (account, server_name)
+    };
+    push_folder_change(
+        state.inner(),
+        &app,
+        account,
+        FolderChange::Delete { name: server_name },
+    );
+    Ok(())
+}
+
+#[tauri::command]
+fn list_tags(state: State<'_, AppState>) -> Result<Vec<Tag>, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.tags().map_err(err)
+}
+
+#[tauri::command]
+fn save_tag(input: TagInput, state: State<'_, AppState>) -> Result<Tag, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.save_tag(&input).map_err(err)
+}
+
+#[tauri::command]
+fn delete_tag(id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    let store = state.store.lock().map_err(err)?;
+    store.delete_tag(id).map_err(err)
+}
+
+#[tauri::command]
+fn message_tags(id: i64, state: State<'_, AppState>) -> Result<Vec<Tag>, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.message_tags(id).map_err(err)
+}
+
+#[tauri::command]
+fn tags_for_messages(
+    ids: Vec<i64>,
+    state: State<'_, AppState>,
+) -> Result<Vec<TaggedMessage>, String> {
+    let store = state.store.lock().map_err(err)?;
+    store.tags_for_messages(&ids).map_err(err)
+}
+
+#[tauri::command]
+fn messages_with_tag(
+    tag_id: i64,
+    limit: Option<i64>,
+    state: State<'_, AppState>,
+) -> Result<Vec<MessageSummary>, String> {
+    let store = state.store.lock().map_err(err)?;
+    store
+        .messages_with_tag(tag_id, limit.unwrap_or(200))
+        .map_err(err)
+}
+
+#[tauri::command]
+fn set_message_tag(
+    id: i64,
+    tag_id: i64,
+    on: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tag = {
+        let store = state.store.lock().map_err(err)?;
+        store.set_message_tag(id, tag_id, on).map_err(err)?;
+        store.tag(tag_id).map_err(err)?
+    };
+    // A JMAP account carries the tag as a custom keyword; other servers keep tags local.
+    if let Some(tag) = tag {
+        if let Some((account, email_id)) = jmap_target(state.inner(), id) {
+            let state = AppState {
+                store: Arc::clone(&state.store),
+            };
+            std::thread::spawn(move || {
+                let Ok(Some(secret)) = account_secret(&state, &account) else {
+                    return;
+                };
+                let keyword = trpn_transport::tag_keyword(&tag.name);
+                let _ = trpn_transport::jmap_set_tag_keyword(
+                    &account,
+                    secret.credential(),
+                    &email_id,
+                    &keyword,
+                    on,
+                );
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Where the database lives: `TRPN_DATA_DIR` when set, `data` beside the executable when a
 /// `portable.txt` marker sits there, else the platform's app-data directory.
 fn data_dir(app: &tauri::App) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
@@ -2641,6 +2861,16 @@ pub fn run() {
             connect_calendar,
             disconnect_calendar,
             start_calendar_sync,
+            list_tags,
+            save_tag,
+            delete_tag,
+            message_tags,
+            tags_for_messages,
+            messages_with_tag,
+            set_message_tag,
+            create_folder,
+            rename_folder,
+            delete_folder,
             list_address_books,
             connect_contacts,
             disconnect_contacts,

@@ -8,6 +8,10 @@ export interface SideMenuItem {
   dot?: string;
   /** Present when the item can be removed from the sidebar. */
   onremove?: () => void;
+  /** Present when the item can be renamed from the sidebar. */
+  onrename?: () => void;
+  /** Colour of a leading chip, for tag items. */
+  chip?: string;
 }
 
 export interface SideMenuSection {

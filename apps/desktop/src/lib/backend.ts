@@ -26,7 +26,10 @@ import type {
   Rule,
   RuleInput,
   Signature,
-  SignatureInput
+  SignatureInput,
+  Tag,
+  TagInput,
+  TaggedMessage
 } from './types';
 import { createBrowserBackend } from './browserBackend';
 
@@ -215,6 +218,16 @@ export interface Backend {
   messageInvite(messageId: number): Promise<string | null>;
   /** Add a message's invitation to a calendar. */
   importInvite(messageId: number, calendarId: number): Promise<CalendarEvent>;
+  listTags(): Promise<Tag[]>;
+  saveTag(input: TagInput): Promise<Tag>;
+  deleteTag(id: number): Promise<void>;
+  messageTags(id: number): Promise<Tag[]>;
+  tagsForMessages(ids: number[]): Promise<TaggedMessage[]>;
+  messagesWithTag(tagId: number, limit?: number | null): Promise<MessageSummary[]>;
+  setMessageTag(id: number, tagId: number, on: boolean): Promise<void>;
+  createFolder(accountId: number, name: string): Promise<Folder>;
+  renameFolder(folderId: number, name: string): Promise<void>;
+  deleteFolder(folderId: number): Promise<void>;
   /** Import an mbox archive or a single `.eml` message; resolves with how many were imported. */
   importMail(accountId: number, role: FolderRole, content: Uint8Array): Promise<number>;
   /** Open the provider's sign-in page; the result arrives through `onOAuthEvent`. */
@@ -298,6 +311,17 @@ const tauriBackend: Backend = {
     invoke<number>('import_mail', content, {
       headers: { 'account-id': String(accountId), 'folder-role': role }
     }),
+  listTags: () => invoke<Tag[]>('list_tags'),
+  saveTag: (input) => invoke<Tag>('save_tag', { input }),
+  deleteTag: (id) => invoke<void>('delete_tag', { id }),
+  messageTags: (id) => invoke<Tag[]>('message_tags', { id }),
+  tagsForMessages: (ids) => invoke<TaggedMessage[]>('tags_for_messages', { ids }),
+  messagesWithTag: (tagId, limit = null) =>
+    invoke<MessageSummary[]>('messages_with_tag', { tagId, limit }),
+  setMessageTag: (id, tagId, on) => invoke<void>('set_message_tag', { id, tagId, on }),
+  createFolder: (accountId, name) => invoke<Folder>('create_folder', { accountId, name }),
+  renameFolder: (folderId, name) => invoke<void>('rename_folder', { folderId, name }),
+  deleteFolder: (folderId) => invoke<void>('delete_folder', { folderId }),
   startOAuth: (input) => invoke<void>('start_oauth', { input }),
   oauthStatus: (accountId) => invoke<boolean>('oauth_status', { accountId }),
   clearOAuth: (accountId) => invoke<void>('clear_oauth', { accountId })

@@ -305,6 +305,28 @@ export function createBrowserBackend(): Backend {
     importMail: async () => {
       throw new Error(NO_STORE);
     },
+    listTags: async () => [],
+    messageTags: async () => [],
+    tagsForMessages: async () => [],
+    messagesWithTag: async () => [],
+    saveTag: async () => {
+      throw new Error(NO_STORE);
+    },
+    deleteTag: async () => {
+      throw new Error(NO_STORE);
+    },
+    setMessageTag: async () => {
+      throw new Error(NO_STORE);
+    },
+    createFolder: async () => {
+      throw new Error(NO_STORE);
+    },
+    renameFolder: async () => {
+      throw new Error(NO_STORE);
+    },
+    deleteFolder: async () => {
+      throw new Error(NO_STORE);
+    },
     startOAuth: async () => {
       throw new Error(NO_STORE);
     },

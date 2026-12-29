@@ -493,6 +493,75 @@ pub fn move_email(
     Ok(())
 }
 
+/// Create a mailbox, returning its id.
+pub fn create_mailbox(
+    session: &Session,
+    credential: Credential<'_>,
+    name: &str,
+) -> Result<String, MailError> {
+    let authorization = authorization(&session.username, credential);
+    let created = call(
+        session,
+        &authorization,
+        &[MAIL_CAPABILITY],
+        "Mailbox/set",
+        json!({
+            "accountId": session.account_id,
+            "create": { "mailbox": { "name": name } },
+        }),
+    )?;
+    created
+        .get("created")
+        .and_then(|value| value.get("mailbox"))
+        .and_then(|value| value.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| MailError::Config("the JMAP server did not create the mailbox".to_string()))
+}
+
+/// Rename a mailbox.
+pub fn rename_mailbox(
+    session: &Session,
+    credential: Credential<'_>,
+    id: &str,
+    name: &str,
+) -> Result<(), MailError> {
+    let authorization = authorization(&session.username, credential);
+    let mut update = serde_json::Map::new();
+    update.insert(id.to_string(), json!({ "name": name }));
+    call(
+        session,
+        &authorization,
+        &[MAIL_CAPABILITY],
+        "Mailbox/set",
+        json!({
+            "accountId": session.account_id,
+            "update": Value::Object(update),
+        }),
+    )?;
+    Ok(())
+}
+
+/// Destroy a mailbox.
+pub fn destroy_mailbox(
+    session: &Session,
+    credential: Credential<'_>,
+    id: &str,
+) -> Result<(), MailError> {
+    let authorization = authorization(&session.username, credential);
+    call(
+        session,
+        &authorization,
+        &[MAIL_CAPABILITY],
+        "Mailbox/set",
+        json!({
+            "accountId": session.account_id,
+            "destroy": [id],
+        }),
+    )?;
+    Ok(())
+}
+
 /// Destroy a message.
 pub fn destroy_email(
     session: &Session,

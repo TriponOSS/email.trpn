@@ -53,7 +53,9 @@
               if (!item.disabled) sidemenu.current?.onselect(item.id);
             }}
           >
-            {#if item.dot}
+            {#if item.chip}
+              <span class="size-2.5 shrink-0 rounded-full" style:background={item.chip}></span>
+            {:else if item.dot}
               <span class="size-2 shrink-0 rounded-full" style:background={item.dot}></span>
             {:else if item.icon}
               <span class="shrink-0">
@@ -72,6 +74,17 @@
               </span>
             {/if}
           </button>
+          {#if item.onrename}
+            <button
+              type="button"
+              class="shrink-0 rounded-md p-1 text-muted-foreground opacity-0 transition-opacity outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/60 group-hover:opacity-100 max-[900px]:hidden"
+              aria-label={`Rename ${item.label}`}
+              title={`Rename ${item.label}`}
+              onclick={() => item.onrename?.()}
+            >
+              <Icon name="compose" size={12} />
+            </button>
+          {/if}
           {#if item.onremove}
             <button
               type="button"

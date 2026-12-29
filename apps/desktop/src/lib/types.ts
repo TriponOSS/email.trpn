@@ -164,7 +164,25 @@ export interface AddressBookInfo {
   url: string;
 }
 
-/** A named mail search pinned to the sidebar. */
+/** A coloured label a message can carry. */
+export interface Tag {
+  id: number;
+  name: string;
+  color: string;
+}
+
+export interface TagInput {
+  id: number | null;
+  name: string;
+  color: string;
+}
+
+/** The tags one message carries, so a list can decorate its rows in one call. */
+export interface TaggedMessage {
+  messageId: number;
+  tags: Tag[];
+}
+
 export interface SavedSearch {
   id: string;
   name: string;

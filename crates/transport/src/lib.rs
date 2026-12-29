@@ -8,7 +8,7 @@ pub mod vcard;
 use mail_parser::MimeHeaders;
 use serde::{Deserialize, Serialize};
 
-use trpn_core::{Account, CalendarEventInput, CalendarSource, ContactInput, FolderRole};
+use trpn_core::{Account, AccountKind, CalendarEventInput, CalendarSource, ContactInput, FolderRole};
 use trpn_store::{NewAttachment, NewMessage, Store, StoreError};
 
 /// How an account authenticates: a password (or app password), or an OAuth2 access token.
@@ -552,6 +552,91 @@ pub fn jmap_send(
 pub fn check_jmap_login(account: &Account, credential: Credential<'_>) -> Result<usize, MailError> {
     let session = jmap_session(account, credential)?;
     Ok(jmap::mailboxes(&session, credential)?.len())
+}
+/// Create a mailbox on the server: IMAP `CREATE`, or a JMAP `Mailbox/set`.
+pub fn create_mailbox(
+    account: &Account,
+    credential: Credential<'_>,
+    name: &str,
+) -> Result<(), MailError> {
+    if account.kind == AccountKind::Jmap {
+        let session = jmap_session(account, credential)?;
+        jmap::create_mailbox(&session, credential, name)?;
+        return Ok(());
+    }
+    let mut session = open_session(account, credential)?;
+    session.create(name).map_err(imap_err)?;
+    session.logout().map_err(imap_err)?;
+    Ok(())
+}
+
+/// Rename a mailbox on the server. For JMAP the `from` value is the mailbox id.
+pub fn rename_mailbox(
+    account: &Account,
+    credential: Credential<'_>,
+    from: &str,
+    to: &str,
+) -> Result<(), MailError> {
+    if account.kind == AccountKind::Jmap {
+        let session = jmap_session(account, credential)?;
+        jmap::rename_mailbox(&session, credential, from, to)?;
+        return Ok(());
+    }
+    let mut session = open_session(account, credential)?;
+    session.rename(from, to).map_err(imap_err)?;
+    session.logout().map_err(imap_err)?;
+    Ok(())
+}
+
+/// Delete a mailbox on the server. For JMAP the `name` value is the mailbox id.
+pub fn delete_mailbox(
+    account: &Account,
+    credential: Credential<'_>,
+    name: &str,
+) -> Result<(), MailError> {
+    if account.kind == AccountKind::Jmap {
+        let session = jmap_session(account, credential)?;
+        jmap::destroy_mailbox(&session, credential, name)?;
+        return Ok(());
+    }
+    let mut session = open_session(account, credential)?;
+    session.delete(name).map_err(imap_err)?;
+    session.logout().map_err(imap_err)?;
+    Ok(())
+}
+
+/// Push one tag to a JMAP server as a custom keyword. IMAP servers keep tags local.
+pub fn jmap_set_tag_keyword(
+    account: &Account,
+    credential: Credential<'_>,
+    email_id: &str,
+    keyword: &str,
+    on: bool,
+) -> Result<(), MailError> {
+    let session = jmap_session(account, credential)?;
+    jmap::set_keywords(&session, credential, email_id, &[(keyword, on)])
+}
+
+/// The keyword a tag is pushed as, lowercased so every server accepts it.
+pub fn tag_keyword(name: &str) -> String {
+    let slug: String = name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|character| {
+            if character.is_alphanumeric() {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        "tag".to_string()
+    } else {
+        format!("trpn-tag-{slug}")
+    }
 }
 
 /// What one calendar sync pass changed.
