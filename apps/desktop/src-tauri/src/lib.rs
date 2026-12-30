@@ -1485,14 +1485,13 @@ fn parse_challenge(payload: &str) -> Option<ProtonEvent> {
 #[tauri::command]
 fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
     std::thread::spawn(move || {
-        let verification = input
-            .human_verification
-            .as_ref()
-            .map(|challenge| trpn_transport::proton_sidecar::Challenge {
+        let verification = input.human_verification.as_ref().map(|challenge| {
+            trpn_transport::proton_sidecar::Challenge {
                 token: challenge.token.clone(),
                 url: challenge.url.clone(),
                 methods: challenge.methods.clone(),
-            });
+            }
+        });
         let outcome = match input.provider.as_deref() {
             Some("proton") => {
                 let (program, session) = match proton_paths(&app) {
