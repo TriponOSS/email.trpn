@@ -178,29 +178,27 @@ fn syncs_appends_and_writes_flags_back() {
     assert!(!after.is_read, "the message should read as unread");
     assert!(after.is_starred, "the message should read as starred");
 
-    // Moves and deletes go to the server, not just to the local row.
+    // Moves and deletes go to the server, not just to the local row. The mailbox is asked
+    // directly, so the assertion does not depend on how a server reports empty folders.
     let _ = session.create("TrpnBackend");
     move_on(&mut session, "INBOX", uid, "TrpnBackend").expect("the message moves");
-    sync_session(&mut session, &store, &account).expect("the sync after the move runs");
+    let moved = session.select("TrpnBackend").expect("the target mailbox opens");
+    assert_eq!(
+        moved.exists, 1,
+        "the moved message is not in the target mailbox"
+    );
 
     // The copy in the target mailbox carries a uid of its own, so read it back before deleting.
-    let target = store
-        .folders(account.id)
-        .expect("folders read")
-        .into_iter()
-        .find(|folder| folder.name.contains("TrpnBackend"))
-        .expect("the target folder was synced");
-    let carried = store
-        .messages(target.id, "date")
-        .expect("messages read")
-        .into_iter()
-        .find(|message| message.subject == "backend check")
-        .expect("the moved message is in the target folder");
-    let moved_uid = store
-        .message_uid_value(carried.id)
-        .expect("the uid reads")
-        .expect("the moved message has a uid") as u32;
+    let moved_uid = session
+        .uid_fetch("1:*", "(UID)")
+        .expect("the target mailbox fetches")
+        .iter()
+        .filter_map(|fetch| fetch.uid)
+        .next()
+        .expect("the moved message has a uid");
     delete_on(&mut session, "TrpnBackend", moved_uid).expect("the message deletes");
+    let empty = session.select("TrpnBackend").expect("the target mailbox reopens");
+    assert_eq!(empty.exists, 0, "the message was not deleted on the server");
 
     session.logout().expect("logout succeeds");
 }
