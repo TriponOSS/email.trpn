@@ -182,7 +182,9 @@ fn syncs_appends_and_writes_flags_back() {
     // directly, so the assertion does not depend on how a server reports empty folders.
     let _ = session.create("TrpnBackend");
     move_on(&mut session, "INBOX", uid, "TrpnBackend").expect("the message moves");
-    let moved = session.select("TrpnBackend").expect("the target mailbox opens");
+    let moved = session
+        .select("TrpnBackend")
+        .expect("the target mailbox opens");
     assert_eq!(
         moved.exists, 1,
         "the moved message is not in the target mailbox"
@@ -197,7 +199,9 @@ fn syncs_appends_and_writes_flags_back() {
         .next()
         .expect("the moved message has a uid");
     delete_on(&mut session, "TrpnBackend", moved_uid).expect("the message deletes");
-    let empty = session.select("TrpnBackend").expect("the target mailbox reopens");
+    let empty = session
+        .select("TrpnBackend")
+        .expect("the target mailbox reopens");
     assert_eq!(empty.exists, 0, "the message was not deleted on the server");
 
     session.logout().expect("logout succeeds");
