@@ -66,6 +66,13 @@ pub enum MailError {
     Tls(#[from] native_tls::Error),
     #[error("imap error: {0}")]
     Imap(String),
+    /// Proton answered a sign-in with a check a person has to pass; the app shows the page.
+    #[error("Proton asked for a human check")]
+    HumanVerification {
+        token: String,
+        url: String,
+        methods: Vec<String>,
+    },
     #[error("store error: {0}")]
     Store(#[from] StoreError),
     #[error("{0}")]
@@ -793,10 +800,19 @@ fn proton_session(
     account: &Account,
 ) -> Result<proton_sidecar::Sidecar, MailError> {
     let mut sidecar = proton_sidecar::Sidecar::start(connection.program, connection.state)?;
+    // A stored session is enough for mail, and signing in again would ask Proton for a fresh check
+    // every time; the password is only used when there is no usable session.
+    if sidecar.resume().is_ok() {
+        return Ok(sidecar);
+    }
     match connection.password {
-        Some(password) => {
-            sidecar.login(&account.email, password, None, connection.mailbox_password)?
-        }
+        Some(password) => sidecar.login(
+            &account.email,
+            password,
+            None,
+            connection.mailbox_password,
+            None,
+        )?,
         None => sidecar.resume()?,
     }
     Ok(sidecar)
@@ -809,9 +825,10 @@ pub fn check_proton_login(
     username: &str,
     password: &str,
     mailbox_password: Option<&str>,
+    verification: Option<&proton_sidecar::Challenge>,
 ) -> Result<usize, MailError> {
     let mut sidecar = proton_sidecar::Sidecar::start(program, state)?;
-    sidecar.login(username, password, None, mailbox_password)?;
+    sidecar.login(username, password, None, mailbox_password, verification)?;
     Ok(sidecar.mailboxes()?.len())
 }
 

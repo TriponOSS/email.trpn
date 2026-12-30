@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { backend, onCheckEvent, onOAuthEvent, onProtonEvent } from './backend';
+  import type { ProtonChallenge } from './backend';
   import type { Account, ProviderPreset } from './types';
   import Icon from './Icon.svelte';
   import Button from './components/ui/Button.svelte';
@@ -78,11 +79,19 @@
     let unlisten: (() => void) | undefined;
     void onCheckEvent((event) => {
       testing = false;
+      if (event.challenge) {
+        // Proton answered with a check: show its page and wait for the answer.
+        checkOk = false;
+        challenge = event.challenge;
+        checkMessage = 'Proton wants to check it is you. Open the check, then the form carries on.';
+        return;
+      }
       if (event.error) {
         checkOk = false;
         checkMessage = event.error;
         return;
       }
+      challenge = null;
       checkOk = true;
       checkMessage = `Signed in — ${event.mailboxes ?? 0} mailbox${event.mailboxes === 1 ? '' : 'es'} visible.`;
     }).then((off) => {
@@ -125,6 +134,10 @@
   let disposed = false;
   let protonWaiting = $state(false);
   let protonMessage = $state<string | null>(null);
+  // Set when Proton asked for a check, and when its answer came back.
+  let challenge = $state<ProtonChallenge | null>(null);
+  let challengeWaiting = $state(false);
+  let answered = $state<ProtonChallenge | null>(null);
   // Set when Proton answered with a CAPTCHA: once the window reports a finished sign-in, the form
   // submits again by itself.
   let retryAfterProton = $state(false);
@@ -148,7 +161,16 @@
     stopProton = null;
   });
 
-  function handleProtonEvent(event: { ready: boolean }) {
+  function handleProtonEvent(event: { ready: boolean; verification?: ProtonChallenge | null }) {
+    if (event.verification?.token) {
+      // The check was answered: retry the sign-in with the token it produced.
+      challengeWaiting = false;
+      answered = event.verification;
+      challenge = null;
+      checkMessage = 'Check passed. Signing in…';
+      void testConnection();
+      return;
+    }
     if (!event.ready) return;
     protonWaiting = false;
     if (retryAfterProton && password && emailValid && !saving) {
@@ -158,6 +180,19 @@
       return;
     }
     protonMessage = 'Signed in to Proton. Add the account now.';
+  }
+
+  /// Show Proton's check page in its own window and wait for the answer.
+  async function openChallenge() {
+    if (!challenge) return;
+    try {
+      challengeWaiting = true;
+      await backend.openProtonChallenge(challenge.url);
+      checkMessage = 'Solve the check in that window; this form carries on by itself.';
+    } catch (err) {
+      challengeWaiting = false;
+      checkMessage = err instanceof Error ? err.message : String(err);
+    }
   }
 
   async function openProtonWindow() {
@@ -204,7 +239,8 @@
         password,
         jmapUrl: jmapUrl.trim() || null,
         provider: selected?.id ?? null,
-        mailboxPassword: mailboxPassword || null
+        mailboxPassword: mailboxPassword || null,
+        humanVerification: answered
       });
     } catch (err) {
       testing = false;
@@ -644,6 +680,18 @@
           >
             {testing ? 'Testing…' : 'Test connection'}
           </Button>
+          {#if challenge}
+            <div class="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" disabled={challengeWaiting} onclick={() => void openChallenge()}>
+                {challengeWaiting ? 'Waiting for Proton…' : 'Open Proton check'}
+              </Button>
+              <span class="text-[11px] text-muted-foreground">
+                {challenge.methods.includes('email') || challenge.methods.includes('sms')
+                  ? 'Proton will send a code; the window takes it.'
+                  : 'Proton shows a CAPTCHA; the window takes the answer.'}
+              </span>
+            </div>
+          {/if}
           {#if checkMessage}
             <span
               class={cn('min-w-0 flex-1 text-[11px]', checkOk ? 'text-muted-foreground' : 'text-destructive')}

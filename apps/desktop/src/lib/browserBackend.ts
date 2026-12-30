@@ -336,6 +336,9 @@ export function createBrowserBackend(): Backend {
     openProtonSignin: async () => {
       throw new Error(NO_STORE);
     },
+    openProtonChallenge: async () => {
+      throw new Error(NO_STORE);
+    },
     oauthStatus: async () => false,
     clearOAuth: async () => {
       throw new Error(NO_STORE);

@@ -68,6 +68,16 @@ struct SyncEvent {
     error: Option<String>,
 }
 
+/// Proton's human-verification check, as the wizard needs it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChallengePayload {
+    token: String,
+    url: String,
+    #[serde(default)]
+    methods: Vec<String>,
+}
+
 /// Outcome of one step towards older mail.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,6 +119,8 @@ struct CheckInput {
     provider: Option<String>,
     /// Proton only: the password that unlocks the keys, when it differs from the login one.
     mailbox_password: Option<String>,
+    /// Proton only: the answer to a check Proton asked for, so the sign-in can be retried.
+    human_verification: Option<ChallengePayload>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -116,6 +128,8 @@ struct CheckInput {
 struct CheckEvent {
     mailboxes: Option<usize>,
     error: Option<String>,
+    /// Set when Proton answered the sign-in with a check the person has to pass.
+    challenge: Option<ChallengePayload>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -766,6 +780,8 @@ const PROTON_EVENT: &str = "trpn://proton";
 #[serde(rename_all = "camelCase")]
 struct ProtonEvent {
     ready: bool,
+    /// Set when the window carried the answer to a Proton check rather than a finished sign-in.
+    verification: Option<ChallengePayload>,
 }
 
 /// Open Proton's own sign-in page in a small window.
@@ -797,7 +813,13 @@ fn open_proton_signin(app: AppHandle) -> Result<(), String> {
                     || path.starts_with("/u/")
                     || path.starts_with("/dashboard"));
             if signed_in {
-                let _ = handle.emit(PROTON_EVENT, ProtonEvent { ready: true });
+                let _ = handle.emit(
+                    PROTON_EVENT,
+                    ProtonEvent {
+                        ready: true,
+                        verification: None,
+                    },
+                );
                 if let Some(window) = handle.get_webview_window("proton-signin") {
                     let _ = window.close();
                 }
@@ -1366,10 +1388,111 @@ fn start_send(input: SendInput, app: AppHandle, state: State<'_, AppState>) -> R
     Ok(())
 }
 
+/// Show Proton's human-verification page in its own window.
+///
+/// The page posts its answer to its parent window; a listener installed before the page loads
+/// turns that into a navigation the app can read, which is how the token comes back.
+#[tauri::command]
+fn open_proton_challenge(url: String, app: AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("proton-challenge") {
+        let _ = existing.close();
+    }
+    let target = url.parse::<tauri::Url>().map_err(err)?;
+    let listener = r#"
+        window.addEventListener('message', function (event) {
+            var data = event.data;
+            var text = typeof data === 'string' ? data : JSON.stringify(data);
+            window.location.href = 'https://trpn.local/proton-check#' + encodeURIComponent(text);
+        });
+    "#;
+    let handle = app.clone();
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "proton-challenge",
+        tauri::WebviewUrl::External(target),
+    )
+    .title("Proton check")
+    .inner_size(560.0, 640.0)
+    .initialization_script(listener)
+    .on_navigation(move |url| {
+        if url.host_str() != Some("trpn.local") {
+            return true;
+        }
+        let payload = url.fragment().unwrap_or_default();
+        let decoded = percent_decode(payload);
+        if let Some(challenge) = parse_challenge(&decoded) {
+            let _ = handle.emit(PROTON_EVENT, challenge);
+        }
+        if let Some(window) = handle.get_webview_window("proton-challenge") {
+            let _ = window.close();
+        }
+        false
+    })
+    .build()
+    .map_err(err)?;
+    Ok(())
+}
+
+/// Decode the payload the page handed back, which is percent-encoded JSON.
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or("");
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Read Proton's verification answer, which names the method it used and the token it produced.
+fn parse_challenge(payload: &str) -> Option<ProtonEvent> {
+    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let token = value
+        .get("token")
+        .or_else(|| value.get("Token"))
+        .and_then(serde_json::Value::as_str)?
+        .to_string();
+    if token.is_empty() {
+        return None;
+    }
+    let method = value
+        .get("type")
+        .or_else(|| value.get("Type"))
+        .or_else(|| value.get("humanVerificationType"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("captcha")
+        .to_string();
+    Some(ProtonEvent {
+        ready: false,
+        verification: Some(ChallengePayload {
+            token,
+            url: String::new(),
+            methods: vec![method],
+        }),
+    })
+}
+
 /// Verify IMAP credentials on a worker thread; the result arrives as `trpn://check`.
 #[tauri::command]
 fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
     std::thread::spawn(move || {
+        let verification = input
+            .human_verification
+            .as_ref()
+            .map(|challenge| trpn_transport::proton_sidecar::Challenge {
+                token: challenge.token.clone(),
+                url: challenge.url.clone(),
+                methods: challenge.methods.clone(),
+            });
         let outcome = match input.provider.as_deref() {
             Some("proton") => {
                 let (program, session) = match proton_paths(&app) {
@@ -1380,6 +1503,7 @@ fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
                             CheckEvent {
                                 mailboxes: None,
                                 error: Some(error),
+                                challenge: None,
                             },
                         );
                         return;
@@ -1391,6 +1515,7 @@ fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
                     &input.username,
                     &input.password,
                     input.mailbox_password.as_deref(),
+                    verification.as_ref(),
                 )
             }
             _ => match input.jmap_url.as_deref() {
@@ -1424,10 +1549,25 @@ fn start_check(input: CheckInput, app: AppHandle) -> Result<(), String> {
             Ok(count) => CheckEvent {
                 mailboxes: Some(count),
                 error: None,
+                challenge: None,
+            },
+            Err(trpn_transport::MailError::HumanVerification {
+                token,
+                url,
+                methods,
+            }) => CheckEvent {
+                mailboxes: None,
+                error: None,
+                challenge: Some(ChallengePayload {
+                    token,
+                    url,
+                    methods,
+                }),
             },
             Err(error) => CheckEvent {
                 mailboxes: None,
                 error: Some(error.to_string()),
+                challenge: None,
             },
         };
         let _ = app.emit(CHECK_EVENT, payload);
@@ -3201,6 +3341,7 @@ pub fn run() {
             disconnect_calendar,
             start_calendar_sync,
             open_proton_signin,
+            open_proton_challenge,
             list_tags,
             save_tag,
             delete_tag,

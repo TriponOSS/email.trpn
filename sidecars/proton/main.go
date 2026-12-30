@@ -20,13 +20,18 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ProtonMail/gluon/rfc822"
@@ -53,6 +58,9 @@ type request struct {
 	// MailboxPassword unlocks the keys when an account keeps it separate from the login password
 	// (Proton calls this "two-password mode"); empty means the login password unlocks them.
 	MailboxPassword string `json:"mailboxPassword,omitempty"`
+	// HumanVerification carries the answer to Proton's challenge: the token the page produced,
+	// plus the method it used (captcha, email, sms).
+	HumanVerification challenge `json:"humanVerification,omitempty"`
 	Read      *bool    `json:"read,omitempty"`
 	Starred   *bool    `json:"starred,omitempty"`
 	MoveFrom  string   `json:"moveFrom,omitempty"`
@@ -79,6 +87,111 @@ type sidecar struct {
 	addressKR *crypto.KeyRing
 	address   string
 	statePath string
+
+	// verification watches Proton's replies for a human-verification challenge, which the library
+	// itself turns into a plain error before its own hooks can see the details.
+	verification *verificationTransport
+}
+
+// challenge is what the app needs to show Proton's human-verification page.
+type challenge struct {
+	Token   string   `json:"token"`
+	URL     string   `json:"url"`
+	Methods []string `json:"methods"`
+}
+
+// apiHost is where Proton's API lives; the verification page is served from the same place.
+const apiHost = "https://mail-api.proton.me"
+
+// verificationPage is the page that shows the challenge and calls postMessageToParent when solved.
+func verificationPage(token string) string {
+	return apiHost + "/core/v4/captcha?Token=" + url.QueryEscape(token) + "&ForceWebMessaging=1"
+}
+
+// verificationTransport sits under the API client so it sees every reply, including the ones the
+// library turns into errors before any of its hooks run.
+//
+// Proton answers a challenged sign-in with a token in the response details; the token is what the
+// verification page needs, and the page's answer is sent back on the following requests as headers.
+type verificationTransport struct {
+	base http.RoundTripper
+
+	mu        sync.Mutex
+	token     string
+	method    string
+	challenge *challenge
+}
+
+func newVerificationTransport(base http.RoundTripper) *verificationTransport {
+	return &verificationTransport{base: base}
+}
+
+func (t *verificationTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.mu.Lock()
+	token, method := t.token, t.method
+	t.mu.Unlock()
+	if token != "" {
+		req.Header.Set("x-pm-human-verification-token", token)
+		req.Header.Set("x-pm-human-verification-token-type", method)
+	}
+
+	res, err := t.base.RoundTrip(req)
+	if err != nil || res == nil {
+		return res, err
+	}
+	if os.Getenv("TRPN_PROTON_DEBUG") != "" {
+		fmt.Fprintf(os.Stderr, "%s %s -> %d\n", req.Method, req.URL.Path, res.StatusCode)
+	}
+	if res.StatusCode < 400 {
+		return res, nil
+	}
+
+	// Read the body to look for a challenge, then hand it back untouched.
+	body, readErr := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	res.Body = io.NopCloser(bytes.NewReader(body))
+	if readErr != nil {
+		return res, nil
+	}
+	var payload struct {
+		Details struct {
+			HumanVerificationToken   string   `json:"HumanVerificationToken"`
+			HumanVerificationMethods []string `json:"HumanVerificationMethods"`
+		} `json:"Details"`
+	}
+	if json.Unmarshal(body, &payload) != nil || payload.Details.HumanVerificationToken == "" {
+		return res, nil
+	}
+	t.mu.Lock()
+	t.challenge = &challenge{
+		Token:   payload.Details.HumanVerificationToken,
+		URL:     verificationPage(payload.Details.HumanVerificationToken),
+		Methods: payload.Details.HumanVerificationMethods,
+	}
+	t.mu.Unlock()
+	return res, nil
+}
+
+// pending reports the challenge Proton asked for, if the last refusal carried one.
+func (t *verificationTransport) pending() *challenge {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.challenge
+}
+
+// answer arms the transport with the token the verification page produced.
+func (t *verificationTransport) answer(token, method string) {
+	if token == "" {
+		return
+	}
+	if method == "" {
+		method = "captcha"
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.token = token
+	t.method = method
+	t.challenge = nil
 }
 
 type mailbox struct {
@@ -103,7 +216,8 @@ func main() {
 	flag.Parse()
 
 	s := &sidecar{statePath: *statePath}
-	s.manager = proton.New(proton.WithAppVersion("Other"))
+	s.verification = newVerificationTransport(proton.InsecureTransport())
+	s.manager = proton.New(proton.WithAppVersion("Other"), proton.WithTransport(s.verification))
 
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
@@ -147,7 +261,14 @@ func (s *sidecar) handle(req request) (any, error) {
 	case "selftest":
 		return selftest()
 	case "login":
-		return s.login(ctx, req.Username, req.Password, req.TwoFactor, req.MailboxPassword)
+		return s.login(
+			ctx,
+			req.Username,
+			req.Password,
+			req.TwoFactor,
+			req.MailboxPassword,
+			req.HumanVerification,
+		)
 	case "resume":
 		return s.resume(ctx)
 	case "mailboxes":
@@ -205,12 +326,27 @@ func selftest() (any, error) {
 }
 
 // login signs in, unlocks the address keys, and remembers the session.
-func (s *sidecar) login(ctx context.Context, username, password, twoFactor, mailboxPassword string) (any, error) {
+func (s *sidecar) login(
+	ctx context.Context,
+	username, password, twoFactor, mailboxPassword string,
+	verification challenge,
+) (any, error) {
 	if username == "" || password == "" {
 		return nil, errors.New("login needs a username and a password")
 	}
+	if verification.Token != "" {
+		method := "captcha"
+		if len(verification.Methods) > 0 {
+			method = verification.Methods[0]
+		}
+		s.verification.answer(verification.Token, method)
+	}
 	client, auth, err := s.manager.NewClientWithLogin(ctx, username, []byte(password))
 	if err != nil {
+		// A challenge is not a failure: hand the page to the app so a person can answer it.
+		if pending := s.verification.pending(); pending != nil {
+			return map[string]any{"humanVerification": pending}, nil
+		}
 		return nil, signInError(err)
 	}
 	s.client = client

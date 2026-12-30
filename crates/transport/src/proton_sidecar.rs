@@ -29,8 +29,17 @@ pub struct Mailbox {
     pub color: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Proton's human-verification check: the page to show, and the token that names the challenge.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct Challenge {
+    pub token: String,
+    pub url: String,
+    #[serde(default)]
+    pub methods: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Message {
     pub id: String,
     #[serde(default)]
@@ -190,14 +199,26 @@ impl Sidecar {
         password: &str,
         two_factor: Option<&str>,
         mailbox_password: Option<&str>,
+        verification: Option<&Challenge>,
     ) -> Result<(), MailError> {
-        self.call(json!({
+        let result = self.call(json!({
             "command": "login",
             "username": username,
             "password": password,
             "twoFactor": two_factor,
             "mailboxPassword": mailbox_password,
+            "humanVerification": verification,
         }))?;
+        // Proton may answer a sign-in with a check instead of a session; the app shows the page.
+        if let Some(payload) = result.get("humanVerification") {
+            let challenge: Challenge = serde_json::from_value(payload.clone())
+                .map_err(|error| MailError::Config(format!("unexpected check: {error}")))?;
+            return Err(MailError::HumanVerification {
+                token: challenge.token,
+                url: challenge.url,
+                methods: challenge.methods,
+            });
+        }
         Ok(())
     }
 

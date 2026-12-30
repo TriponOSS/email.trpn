@@ -98,11 +98,22 @@ export interface CheckInput {
   provider?: string | null;
   /** Proton only: the password that unlocks the keys, when it differs from the login one. */
   mailboxPassword?: string | null;
+  /** Proton only: the answer to a check Proton asked for, so the sign-in can be retried. */
+  humanVerification?: ProtonChallenge | null;
+}
+
+/** Proton's human-verification check, as the app shows it. */
+export interface ProtonChallenge {
+  token: string;
+  url: string;
+  methods: string[];
 }
 
 export interface CheckResultEvent {
   mailboxes: number | null;
   error: string | null;
+  /** Set when Proton answered the sign-in with a check the person has to pass. */
+  challenge?: ProtonChallenge | null;
 }
 
 export interface AttachmentEvent {
@@ -250,6 +261,8 @@ export interface Backend {
   importMail(accountId: number, role: FolderRole, content: Uint8Array): Promise<number>;
   /** Open Proton's own sign-in page in a small window. */
   openProtonSignin(): Promise<void>;
+  /** Show Proton's human-verification page; the answer arrives through `onProtonEvent`. */
+  openProtonChallenge(url: string): Promise<void>;
   /** Open the provider's sign-in page; the result arrives through `onOAuthEvent`. */
   startOAuth(input: OAuthStartInput): Promise<void>;
   /** True when an account has an OAuth sign-in stored in the keyring. */
@@ -345,6 +358,7 @@ const tauriBackend: Backend = {
   deleteFolder: (folderId) => invoke<void>('delete_folder', { folderId }),
   startOAuth: (input) => invoke<void>('start_oauth', { input }),
   openProtonSignin: () => invoke<void>('open_proton_signin'),
+  openProtonChallenge: (url) => invoke<void>('open_proton_challenge', { url }),
   oauthStatus: (accountId) => invoke<boolean>('oauth_status', { accountId }),
   clearOAuth: (accountId) => invoke<void>('clear_oauth', { accountId })
 };
@@ -421,9 +435,10 @@ export async function onOAuthEvent(
   return listen<OAuthSignInEvent>(OAUTH_EVENT, (event) => handler(event.payload));
 }
 
-/** Fires when Proton's sign-in window reaches a signed-in page. */
+/** Fires when Proton's sign-in window reaches a signed-in page, or when a check was answered. */
 export interface ProtonSignInEvent {
   ready: boolean;
+  verification?: ProtonChallenge | null;
 }
 
 export async function onProtonEvent(
