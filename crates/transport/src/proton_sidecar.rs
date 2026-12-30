@@ -210,9 +210,7 @@ impl Sidecar {
             "humanVerification": verification,
         }))?;
         // Proton may answer a sign-in with a check instead of a session; the app shows the page.
-        if let Some(payload) = result.get("humanVerification") {
-            let challenge: Challenge = serde_json::from_value(payload.clone())
-                .map_err(|error| MailError::Config(format!("unexpected check: {error}")))?;
+        if let Some(challenge) = challenge_in(&result)? {
             return Err(MailError::HumanVerification {
                 token: challenge.token,
                 url: challenge.url,
@@ -330,9 +328,48 @@ impl Drop for Sidecar {
     }
 }
 
+/// Read Proton's check out of a reply, when the sidecar reports one.
+fn challenge_in(result: &serde_json::Value) -> Result<Option<Challenge>, MailError> {
+    let Some(payload) = result.get("humanVerification") else {
+        return Ok(None);
+    };
+    if payload.is_null() {
+        return Ok(None);
+    }
+    let challenge: Challenge = serde_json::from_value(payload.clone())
+        .map_err(|error| MailError::Config(format!("unexpected check: {error}")))?;
+    Ok(Some(challenge))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_check_the_sidecar_reports() {
+        let signed_in = serde_json::json!({ "address": "me@proton.me", "sendable": [] });
+        assert!(challenge_in(&signed_in).expect("no check").is_none());
+
+        let challenged = serde_json::json!({
+            "humanVerification": {
+                "token": "tok-1",
+                "url": "https://mail-api.proton.me/core/v4/captcha?Token=tok-1&ForceWebMessaging=1",
+                "methods": ["captcha"]
+            }
+        });
+        let challenge = challenge_in(&challenged)
+            .expect("the check reads")
+            .expect("a check is present");
+        assert_eq!(challenge.token, "tok-1");
+        assert!(challenge.url.contains("ForceWebMessaging=1"));
+        assert_eq!(challenge.methods, vec!["captcha".to_string()]);
+
+        // A check without a page is still a check, and one without a token is not.
+        let no_methods = serde_json::json!({ "humanVerification": { "token": "t", "url": "u" } });
+        assert!(challenge_in(&no_methods).expect("reads").is_some());
+        let broken = serde_json::json!({ "humanVerification": { "url": "u" } });
+        assert!(challenge_in(&broken).is_err());
+    }
 
     #[test]
     fn mailboxes_parse_from_the_sidecar_shape() {
