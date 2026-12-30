@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -76,6 +77,50 @@ func TestVerificationTransportCapturesAndAnswers(t *testing.T) {
 	}
 	if got := retry.Get("x-pm-human-verification-token-type"); got != "captcha" {
 		t.Errorf("type header = %q, want captcha", got)
+	}
+}
+
+// Proton's refusals are turned into something a person can act on, and the abuse limit is told
+// apart from a plain challenge: retrying a limited account is what makes it worse.
+func TestSignInErrorsExplainThemselves(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want string
+	}{
+		{
+			name: "limited account",
+			text: "422: Our systems detected unusual activity targeting your account. To protect you " +
+				"from potential compromise, we have temporarily limited access to it.",
+			want: "temporarily limited this account",
+		},
+		{
+			name: "captcha",
+			text: "422: For security reasons, please complete CAPTCHA. If you can't pass it, " +
+				"please try updating your app",
+			want: "without handing out a check page",
+		},
+		{
+			name: "wrong password",
+			text: "800: Invalid login credentials",
+			want: "refused the account password",
+		},
+		{
+			name: "anything else",
+			text: "500: something new",
+			want: "sign-in failed",
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			got := signInError(errors.New(test.text)).Error()
+			if !strings.Contains(got, test.want) {
+				t.Errorf("error = %q, want it to mention %q", got, test.want)
+			}
+			if strings.Contains(got, "422:") {
+				t.Errorf("error = %q, want Proton's raw text replaced", got)
+			}
+		})
 	}
 }
 

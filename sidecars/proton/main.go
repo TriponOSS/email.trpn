@@ -419,10 +419,18 @@ func (s *sidecar) summary(ctx context.Context) (any, error) {
 func signInError(err error) error {
 	text := err.Error()
 	switch {
-	case strings.Contains(text, "CAPTCHA"):
+	// Proton's own abuse protection: the account is limited, and no amount of retrying helps.
+	case strings.Contains(text, "unusual activity"),
+		strings.Contains(text, "temporarily limited"):
 		return errors.New(
-			"Proton asked for a CAPTCHA. Sign in once at https://account.proton.me in a browser " +
-				"on this network, then try again: Proton challenges sign-ins from unfamiliar addresses")
+			"Proton has temporarily limited this account after unusual activity. Sign in at " +
+				"https://account.proton.me in a browser to check it, and appeal at " +
+				"https://proton.me/support/appeal-abuse if the limit does not lift")
+	case strings.Contains(text, "CAPTCHA"):
+		// No check page came with it, so there is nothing for the app to show.
+		return errors.New(
+			"Proton asked for a CAPTCHA without handing out a check page. Sign in at " +
+				"https://account.proton.me in a browser on this network, then try again")
 	case strings.Contains(text, "Invalid login credentials"),
 		strings.Contains(text, "800"),
 		strings.Contains(text, "401"):
